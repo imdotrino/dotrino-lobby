@@ -10,7 +10,7 @@
 
 import { WebSocketServer } from 'ws'
 
-export async function startProxio () {
+export async function startProxy () {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
   await new Promise((res) => wss.once('listening', res))
   const port = wss.address().port

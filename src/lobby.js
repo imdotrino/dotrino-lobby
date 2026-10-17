@@ -33,13 +33,13 @@ export class Lobby extends Emitter {
     // Hay un canal de descubrimiento POR NODO (ver protocol.js): el
     // descubrimiento no tiene dueño natural, así que en vez de designar un nodo
     // árbitro se publica en el propio y se lee de todos.
-    const esDescubrimiento = (channel) => this._discoveryChannels().includes(channel)
+    const isDiscovery = (channel) => this._discoveryChannels().includes(channel)
     // Descubrimiento en vivo: requiere observar el canal (watch) para recibir
     // estos eventos sin publicarnos como sala. Si el proxy no soporta watch,
     // _watchDiscovery degrada a no-op y la app sigue con su polling de respaldo.
-    this.transport.on('channel_joined', (channel, token) => { if (esDescubrimiento(channel) && token !== this.transport.token) this.emit('rooms-changed', { type: 'joined', token }) })
-    this.transport.on('channel_left', (channel, token) => { if (esDescubrimiento(channel)) this.emit('rooms-changed', { type: 'left', token }) })
-    this.transport.on('peer_disconnected', (token, channel) => { if (!channel || esDescubrimiento(channel)) this.emit('rooms-changed', { type: 'left', token }) })
+    this.transport.on('channel_joined', (channel, token) => { if (isDiscovery(channel) && token !== this.transport.token) this.emit('rooms-changed', { type: 'joined', token }) })
+    this.transport.on('channel_left', (channel, token) => { if (isDiscovery(channel)) this.emit('rooms-changed', { type: 'left', token }) })
+    this.transport.on('peer_disconnected', (token, channel) => { if (!channel || isDiscovery(channel)) this.emit('rooms-changed', { type: 'left', token }) })
     this.transport.on('reconnect', () => this._watchDiscovery())
     this._watchDiscovery()
   }
@@ -145,10 +145,10 @@ export class Lobby extends Emitter {
     // Se pregunta en CADA nodo y se mezcla. Un nodo que no conteste no rompe la
     // lista: se ven las salas de los demás, que es justo lo que se gana al no
     // tener un nodo árbitro.
-    const listas = await Promise.all(this._discoveryChannels().map(
+    const lists = await Promise.all(this._discoveryChannels().map(
       (ch) => this.transport.list(ch).catch(() => [])
     ))
-    const tokens = [...new Set(listas.flat())]
+    const tokens = [...new Set(lists.flat())]
     const others = tokens.filter(t => t && t !== this.transport.token)
     const summaries = await this._gatherInfo(others, timeout)
     if (opts.enrich === false) return summaries
@@ -316,7 +316,7 @@ export class Lobby extends Emitter {
  * @returns {Promise<Lobby>}
  */
 export async function createLobby (opts = {}) {
-  if (!opts.gameId) throw new Error('[lobby] createLobby: falta gameId')
+  if (!opts.gameId) throw new Error('[lobby] createLobby: missing gameId')
   const transport = opts.transport || new Transport({ proxy: opts.proxy, identity: opts.identity, url: opts.url })
   await transport.connect()
   const identity = transport.identity || opts.identity || null

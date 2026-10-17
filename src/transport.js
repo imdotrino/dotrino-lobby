@@ -260,8 +260,8 @@ export class Transport extends Emitter {
    * en claro «porque no se supo a quién».
    */
   peerIdentity (token, { timeout = 2000 } = {}) {
-    const ya = this.pubkeyOfToken(token)
-    if (ya) return Promise.resolve(ya)
+    const known = this.pubkeyOfToken(token)
+    if (known) return Promise.resolve(known)
     return new Promise((resolve, reject) => {
       const off = this.on('peer_identity', (t, pk) => {
         if (t !== token) return

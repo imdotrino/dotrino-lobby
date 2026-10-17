@@ -17,7 +17,7 @@ import { mulberry32, hashSeed, clone, clock } from './util.js'
 
 export function createEngine (spec = {}) {
   if (typeof spec.reducer !== 'function') {
-    throw new Error('[lobby] engine: spec.reducer es obligatorio')
+    throw new Error('[lobby] engine: spec.reducer is required')
   }
   const viewFn = typeof spec.view === 'function' ? spec.view : null
   const isOverFn = typeof spec.isOver === 'function' ? spec.isOver : () => null
@@ -81,7 +81,7 @@ export function createEngine (spec = {}) {
       if (state == null) return null
       if (!viewFn) return clone(state)
       try { return viewFn(state, seat) }
-      catch (e) { console.warn('[lobby] view() lanzó para el asiento', seat, e); return null }
+      catch (e) { console.warn('[lobby] view() threw for seat', seat, e); return null }
     },
 
     /** ¿Terminó? → { winner, reason } | null */

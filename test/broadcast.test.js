@@ -1,6 +1,6 @@
 // EMISIÓN: UNO EMITE, LOS DEMÁS MIRAN.
 //
-// El hub sella de verdad y las identidades firman de verdad (`bovedaDeMentira`): lo que se
+// El hub sella de verdad y las identidades firman de verdad (`fakeVault`): lo que se
 // comprueba aquí es que entra solo quien tiene el enlace, que lo que llega lo firmó el
 // emisor, que el enlace sobrevive a que el emisor recargue y que por el proxio no pasa
 // nada legible.
@@ -12,7 +12,7 @@ import { K, broadcastChannel, envelope } from '../src/protocol.js'
 import * as publico from '../src/index.js'
 import { encodeBroadcastRef, decodeBroadcastRef, newBroadcastRef } from '../src/broadcast.js'
 import { MockHub, tick } from './helpers.js'
-import { bovedaDeMentira } from './boveda.mjs'
+import { fakeVault } from './vault.mjs'
 
 async function hasta (fn, { ms = 3000, cada = 5 } = {}) {
   const fin = Date.now() + ms
@@ -20,7 +20,7 @@ async function hasta (fn, { ms = 3000, cada = 5 } = {}) {
     if (await fn()) return true
     await new Promise(r => setTimeout(r, cada))
   }
-  throw new Error('se agotó la espera')
+  throw new Error('timed out waiting')
 }
 
 async function lobbyEn (hub, identity) {
@@ -39,7 +39,7 @@ test('el paquete exporta la emisión', () => {
 })
 
 test('la referencia va y vuelve por el enlace, y lo que no tiene su forma se rechaza con code', async () => {
-  const id = await bovedaDeMentira('Ana')
+  const id = await fakeVault('Ana')
   const ref = { ...newBroadcastRef('ABCDEFGH1234'), hostPubkey: id.me.publickey }
   assert.ok(ref.key.startsWith('ABCDEFGH1234'), 'la clave lleva delante el nodo')
   assert.equal(broadcastChannel('padel', ref.key), `ABCDEFGH1234/ccbcast/padel/${ref.key}`)
@@ -58,8 +58,8 @@ test('la referencia va y vuelve por el enlace, y lo que no tiene su forma se rec
 
 test('quien tiene el enlace ve el estado, sellado y firmado; el proxio no lee nada', async () => {
   const hub = new MockHub()
-  const ana = await lobbyEn(hub, await bovedaDeMentira('Ana'))
-  const beto = await lobbyEn(hub, await bovedaDeMentira('Beto'))
+  const ana = await lobbyEn(hub, await fakeVault('Ana'))
+  const beto = await lobbyEn(hub, await fakeVault('Beto'))
 
   const emision = await ana.lobby.openBroadcast()
   await emision.publish({ torneo: 'Torneo-secreto-4471', jugadores: ['Ana-9913', 'Luis-2207'] })
@@ -89,8 +89,8 @@ test('quien tiene el enlace ve el estado, sellado y firmado; el proxio no lee na
 
 test('sin el secreto del enlace no llega nada, y se dice', async () => {
   const hub = new MockHub()
-  const ana = await lobbyEn(hub, await bovedaDeMentira('Ana'))
-  const intruso = await lobbyEn(hub, await bovedaDeMentira('Intruso'))
+  const ana = await lobbyEn(hub, await fakeVault('Ana'))
+  const intruso = await lobbyEn(hub, await fakeVault('Intruso'))
 
   const emision = await ana.lobby.openBroadcast()
   await emision.publish({ torneo: 'privado' })
@@ -105,9 +105,9 @@ test('sin el secreto del enlace no llega nada, y se dice', async () => {
 
 test('un estado que no firmó el emisor se descarta, aunque llegue sellado', async () => {
   const hub = new MockHub()
-  const ana = await lobbyEn(hub, await bovedaDeMentira('Ana'))
-  const beto = await lobbyEn(hub, await bovedaDeMentira('Beto'))
-  const falsario = await lobbyEn(hub, await bovedaDeMentira('Falsario'))
+  const ana = await lobbyEn(hub, await fakeVault('Ana'))
+  const beto = await lobbyEn(hub, await fakeVault('Beto'))
+  const falsario = await lobbyEn(hub, await fakeVault('Falsario'))
 
   const emision = await ana.lobby.openBroadcast()
   await emision.publish({ ganador: 'Ana' })
@@ -133,8 +133,8 @@ test('un estado que no firmó el emisor se descarta, aunque llegue sellado', asy
 
 test('lo viejo o repetido no pisa lo nuevo', async () => {
   const hub = new MockHub()
-  const ana = await lobbyEn(hub, await bovedaDeMentira('Ana'))
-  const beto = await lobbyEn(hub, await bovedaDeMentira('Beto'))
+  const ana = await lobbyEn(hub, await fakeVault('Ana'))
+  const beto = await lobbyEn(hub, await fakeVault('Beto'))
 
   const emision = await ana.lobby.openBroadcast()
   await emision.publish({ ronda: 1 })
@@ -153,9 +153,9 @@ test('lo viejo o repetido no pisa lo nuevo', async () => {
 
 test('el enlace sobrevive a que el emisor recargue: quien mira conserva lo último y vuelve a recibir', async () => {
   const hub = new MockHub()
-  const idAna = await bovedaDeMentira('Ana')
+  const idAna = await fakeVault('Ana')
   const ana = await lobbyEn(hub, idAna)
-  const beto = await lobbyEn(hub, await bovedaDeMentira('Beto'))
+  const beto = await lobbyEn(hub, await fakeVault('Beto'))
 
   const emision = await ana.lobby.openBroadcast()
   await emision.publish({ ronda: 1 })
@@ -177,8 +177,8 @@ test('el enlace sobrevive a que el emisor recargue: quien mira conserva lo últi
 
 test('quien mira y el emisor sobreviven a reconectar sin recargar', async () => {
   const hub = new MockHub()
-  const ana = await lobbyEn(hub, await bovedaDeMentira('Ana'))
-  const beto = await lobbyEn(hub, await bovedaDeMentira('Beto'))
+  const ana = await lobbyEn(hub, await fakeVault('Ana'))
+  const beto = await lobbyEn(hub, await fakeVault('Beto'))
   const emision = await ana.lobby.openBroadcast()
   await emision.publish({ ronda: 1 })
   const mira = await beto.lobby.watchBroadcast(emision.ref)
@@ -195,9 +195,9 @@ test('quien mira y el emisor sobreviven a reconectar sin recargar', async () => 
 
 test('el emisor pone un tope a cuántos miran', async () => {
   const hub = new MockHub()
-  const ana = await lobbyEn(hub, await bovedaDeMentira('Ana'))
-  const beto = await lobbyEn(hub, await bovedaDeMentira('Beto'))
-  const carla = await lobbyEn(hub, await bovedaDeMentira('Carla'))
+  const ana = await lobbyEn(hub, await fakeVault('Ana'))
+  const beto = await lobbyEn(hub, await fakeVault('Beto'))
+  const carla = await lobbyEn(hub, await fakeVault('Carla'))
 
   const emision = await ana.lobby.openBroadcast({ maxViewers: 1 })
   await emision.publish({ ronda: 1 })
@@ -210,8 +210,8 @@ test('el emisor pone un tope a cuántos miran', async () => {
 
 test('solo el emisor publica, y cerrar deja de emitir', async () => {
   const hub = new MockHub()
-  const ana = await lobbyEn(hub, await bovedaDeMentira('Ana'))
-  const beto = await lobbyEn(hub, await bovedaDeMentira('Beto'))
+  const ana = await lobbyEn(hub, await fakeVault('Ana'))
+  const beto = await lobbyEn(hub, await fakeVault('Beto'))
   const emision = await ana.lobby.openBroadcast()
   const mira = await beto.lobby.watchBroadcast(emision.ref)
   await assert.rejects(() => mira.publish({}), (e) => e.code === 'not-host')

@@ -94,7 +94,7 @@ export function clone (value) {
  */
 export function normalizeSeats (spec) {
   if (Array.isArray(spec)) {
-    if (!spec.length) throw new Error('[lobby] seats: el array de asientos no puede estar vacío')
+    if (!spec.length) throw new Error('[lobby] seats: the seats array cannot be empty')
     const ids = spec.map(String)
     return { ids, min: ids.length, max: ids.length, named: true }
   }

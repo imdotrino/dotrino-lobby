@@ -21,7 +21,7 @@ const subtle = globalThis.crypto.subtle
 const encKeyId = async (encPub) =>
   b64(await subtle.digest('SHA-256', new TextEncoder().encode(encPub))).slice(0, 16)
 
-export async function bovedaDeMentira (nickname) {
+export async function fakeVault (nickname) {
   const firma = await makeDeviceKey()
   const cifrado = await makeDeviceEncKey()
   const miPriv = await importDeviceEncKey(cifrado.encPrivateJwk)

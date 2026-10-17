@@ -19,7 +19,7 @@
   ],
   "scripts": {
     "test": "node --test",
-    "test:cable": "node --test test/e2e-proxio.test.js",
+    "test:cable": "node --test test/e2e-proxy.test.js",
     "type-check": "tsc --noEmit"
   },
   "keywords": [

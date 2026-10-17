@@ -360,7 +360,7 @@ npm run test:cable   # solo la prueba de punta a punta por un socket de verdad
 ```
 
 `test/sealed.test.js` mira **lo que ve quien opera el proxio** (el hub de pruebas sella
-de verdad, con la cripto de `@dotrino/identity`) y `test/e2e-proxio.test.js` juega una
+de verdad, con la cripto de `@dotrino/identity`) y `test/e2e-proxy.test.js` juega una
 partida entera entre dos clientes de Node **por un WebSocket real**, contra un proxio que
 apunta cada trama en los dos sentidos: ahí se comprueba que por el cable no pasan ni el
 chat, ni las jugadas, ni los nombres.

@@ -14,8 +14,8 @@ import { WebSocketProxyClient } from '@dotrino/proxy-client'
 import { createLobby } from '../src/lobby.js'
 import { K, parseEnvelope } from '../src/protocol.js'
 import { encodeBroadcastRef, decodeBroadcastRef } from '../src/broadcast.js'
-import { startProxio } from './proxio.mjs'
-import { bovedaDeMentira } from './boveda.mjs'
+import { startProxy } from './proxy.mjs'
+import { fakeVault } from './vault.mjs'
 
 const counter = {
   initialState: { scores: {}, target: 2 },
@@ -36,11 +36,11 @@ async function hasta (fn, { ms = 5000, cada = 15 } = {}) {
     if (v) return v
     await new Promise(r => setTimeout(r, cada))
   }
-  throw new Error('se agotó la espera')
+  throw new Error('timed out waiting')
 }
 
 async function jugador (url, nickname, extra = {}) {
-  const identity = await bovedaDeMentira(nickname)
+  const identity = await fakeVault(nickname)
   const proxy = new WebSocketProxyClient({ url, enableWebRTC: false, autoReconnect: false, enableHeartbeat: false })
   const lobby = await createLobby({
     gameId: 'e2e', seats: ['p1', 'p2'], engine: counter,
@@ -58,7 +58,7 @@ function dirigidos (proxio) {
 }
 
 test('partida completa por el cable: el proxio no puede leer nada del usuario', async (t) => {
-  const proxio = await startProxio()
+  const proxio = await startProxy()
   const SALA = 'Mesa-secreta-de-Ana-7431'
   const CHAT = 'jaque-en-tres-9925'
 
@@ -129,7 +129,7 @@ test('partida completa por el cable: el proxio no puede leer nada del usuario', 
 })
 
 test('entrar por enlace (sin saber quién es el host): la presentación lo resuelve por el cable', async (t) => {
-  const proxio = await startProxio()
+  const proxio = await startProxy()
   const ana = await jugador(proxio.url, 'Ana')
   const beto = await jugador(proxio.url, 'Beto')
   t.after(async () => { ana.proxy.close(); beto.proxy.close(); await proxio.stop() })
@@ -155,7 +155,7 @@ test('entrar por enlace (sin saber quién es el host): la presentación lo resue
 })
 
 test('el proxio inyecta una jugada EN CLARO y la sala no se la traga', async (t) => {
-  const proxio = await startProxio()
+  const proxio = await startProxy()
   const ana = await jugador(proxio.url, 'Ana')
   const beto = await jugador(proxio.url, 'Beto')
   t.after(async () => { ana.proxy.close(); beto.proxy.close(); await proxio.stop() })
@@ -178,10 +178,10 @@ test('el proxio inyecta una jugada EN CLARO y la sala no se la traga', async (t)
 })
 
 test('emisión por el cable: quien tiene el enlace mira, el proxio no lee nada y el enlace aguanta una recarga', async (t) => {
-  const proxio = await startProxio()
+  const proxio = await startProxy()
   const TORNEO = 'Torneo-del-club-5521'
   const JUGADOR = 'Mariela-7734'
-  const idAna = await bovedaDeMentira('Ana')
+  const idAna = await fakeVault('Ana')
   const cliente = () => new WebSocketProxyClient({ url: proxio.url, enableWebRTC: false, autoReconnect: false, enableHeartbeat: false })
 
   let proxyAna = cliente()

@@ -106,7 +106,7 @@ export class Room extends Emitter {
     // Config inválida: requireVerify sin vault dejaría la sala sin poder sentar a
     // nadie. Degradar conscientemente en vez de morir en silencio.
     if (this.config.requireVerify && !this.identity) {
-      console.warn('[lobby] requireVerify pedido pero no hay identidad: se desactiva la verificación')
+      console.warn('[lobby] requireVerify requested but there is no identity: verification disabled')
       this.config = { ...this.config, requireVerify: false }
     }
     this.roomId = this.transport.token
@@ -616,11 +616,11 @@ export class Room extends Emitter {
       try {
         const a = this.myPubkey, b = s.pubkey
         const ts = clock.now() + i // ts distinto por par → receiptId no adivinable entre peers
-        const mitadA = await signReceiptHalf(this.identity, a, b, ts)
+        const halfA = await signReceiptHalf(this.identity, a, b, ts)
         const receiptId = `${ts}:${ids[i]}`
         // La mitad viaja entera (firma + quién firmó + su cadena): el registro comprueba
         // que ese aparato habla por ese jugador, no que la llave del jugador firmó.
-        const media = { sigA: mitadA.sig, signerA: mitadA.signer, chainA: mitadA.chain }
+        const media = { sigA: halfA.sig, signerA: halfA.signer, chainA: halfA.chain }
         this._pendingReceiptSig.set(receiptId, { a, b, ts, ...media, peerPubkey: b, token: s.token })
         this._sendTo(s.token, K.RECEIPT_OFFER, { receiptId, receipt: { a, b, ts, ...media } })
       } catch (_) {}
@@ -648,10 +648,10 @@ export class Room extends Emitter {
         const aud = this.reputation?.audience
         if (!aud) continue
         const data = eventPayload(indicator, scope, a, b, outcome, ts, aud)
-        const mitadA = await signEventHalf(this.identity, indicator, scope, a, b, outcome, ts, aud)
+        const halfA = await signEventHalf(this.identity, indicator, scope, a, b, outcome, ts, aud)
         const resultId = `res:${ts}:${ids[i]}`
-        this._pendingResults.set(resultId, { data, sigA: mitadA.sig, signerA: mitadA.signer, chainA: mitadA.chain, token: s.token })
-        this._sendTo(s.token, K.RESULT_OFFER, { resultId, data, sigA: mitadA.sig, signerA: mitadA.signer, chainA: mitadA.chain })
+        this._pendingResults.set(resultId, { data, sigA: halfA.sig, signerA: halfA.signer, chainA: halfA.chain, token: s.token })
+        this._sendTo(s.token, K.RESULT_OFFER, { resultId, data, sigA: halfA.sig, signerA: halfA.signer, chainA: halfA.chain })
       } catch (_) {}
     }
   }
@@ -687,9 +687,9 @@ export class Room extends Emitter {
       // Se co-firma el `data` TAL CUAL vino, destinatario incluido: si el host propusiera
       // otro registro, se firmaría para ese — así que se comprueba antes de firmar.
       if (this.reputation?.audience && d.data.aud !== this.reputation.audience) return
-      const mitadB = await signEventHalf(this.identity, indicator, scope, a, b, outcome, ts, d.data.aud)
-      this._sendHost(K.RESULT_SIGN, { resultId: d.resultId, sig: mitadB.sig, signer: mitadB.signer, chain: mitadB.chain })
-      this.emit('result', { indicator, scope, a, b, outcome, coSigned: { data: d.data, sigA: d.sigA, signerA: d.signerA, chainA: d.chainA, sigB: mitadB.sig, signerB: mitadB.signer, chainB: mitadB.chain } })
+      const halfB = await signEventHalf(this.identity, indicator, scope, a, b, outcome, ts, d.data.aud)
+      this._sendHost(K.RESULT_SIGN, { resultId: d.resultId, sig: halfB.sig, signer: halfB.signer, chain: halfB.chain })
+      this.emit('result', { indicator, scope, a, b, outcome, coSigned: { data: d.data, sigA: d.sigA, signerA: d.signerA, chainA: d.chainA, sigB: halfB.sig, signerB: halfB.signer, chainB: halfB.chain } })
     } catch (_) {}
   }
 
@@ -755,10 +755,10 @@ export class Room extends Emitter {
     // ...y la contraparte tiene que ser el host real (pubkey conocido por el STATE).
     if (!samePubkey(peer, this._public.hostPubkey)) return
     try {
-      const mitadB = await signReceiptHalf(this.identity, a, b, ts)
-      const full = { a, b, ts, sigA: d.receipt.sigA, signerA: d.receipt.signerA, chainA: d.receipt.chainA, sigB: mitadB.sig, signerB: mitadB.signer, chainB: mitadB.chain }
+      const halfB = await signReceiptHalf(this.identity, a, b, ts)
+      const full = { a, b, ts, sigA: d.receipt.sigA, signerA: d.receipt.signerA, chainA: d.receipt.chainA, sigB: halfB.sig, signerB: halfB.signer, chainB: halfB.chain }
       this._receipts.set(peer, full)
-      this._sendHost(K.RECEIPT_SIGN, { receiptId: d.receiptId, sig: mitadB.sig, signer: mitadB.signer, chain: mitadB.chain })
+      this._sendHost(K.RECEIPT_SIGN, { receiptId: d.receiptId, sig: halfB.sig, signer: halfB.signer, chain: halfB.chain })
       this.emit('receipt', { pubkey: peer, receipt: full })
     } catch (_) {}
   }
@@ -793,12 +793,12 @@ export class Room extends Emitter {
   async _greetHost () {
     const token = this._hostToken || this.roomId
     if (!this.hostPubkey) {
-      for (let intento = 0; intento < 4 && !this.hostPubkey; intento++) {
+      for (let attempt = 0; attempt < 4 && !this.hostPubkey; attempt++) {
         try {
           this.hostPubkey = await this.transport.peerIdentity(token, { timeout: 1500 })
         } catch (e) {
           if (this._left) return
-          if (intento === 3) {
+          if (attempt === 3) {
             // Se dice en voz alta: sin saber quién es el host no hay a quién sellarle y
             // la sala no puede empezar. Callarlo es el fallo mudo de siempre.
             console.warn(`[lobby] nobody said whose token ${token} is (${e && e.code}): nothing can be sealed to it`)
@@ -888,9 +888,9 @@ export class Room extends Emitter {
   _afterStateChange () {
     this._seq++
     for (const token of this._recipients()) {
-      try { this._sendStateTo(token) } catch (e) { console.warn('[lobby] STATE falló para', token, e) }
+      try { this._sendStateTo(token) } catch (e) { console.warn('[lobby] STATE failed for', token, e) }
     }
-    try { this._refreshLocal() } catch (e) { console.warn('[lobby] refresh local falló', e) }
+    try { this._refreshLocal() } catch (e) { console.warn('[lobby] local refresh failed', e) }
   }
 
   _refreshLocal () {

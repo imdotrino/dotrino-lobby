@@ -76,20 +76,20 @@ export function receiptPayload (a, b, ts) { return { op: 'receipt', a, b, ts } }
  * dice que ese aparato habla por esa identidad. Sin ella, una partida jugada desde el
  * teléfono no contaba — daba «recibo inválido» o «co-firma inválida».
  */
-async function firmarMitad (identity, payload) {
+async function signHalf (identity, payload) {
   const signed = await identity.signData(payload)
   if (typeof signed === 'string') {
-    throw new Error('dotrino-lobby: signData debe devolver { signature, publickey, chain } (vault ≥ 0.84)')
+    throw new Error('dotrino-lobby: signData must return { signature, publickey, chain } (vault >= 0.84)')
   }
   if (!Array.isArray(signed.chain) || !signed.chain.length) {
-    throw new Error('dotrino-lobby: la firma vino sin cadena; el registro no podría comprobar quién firma por ti')
+    throw new Error('dotrino-lobby: the signature came without a chain; the registry could not check who signs for you')
   }
   return { sig: signed.signature, signer: signed.publickey, chain: signed.chain }
 }
 
 /** Firma mi mitad del recibo con el vault. → `{ sig, signer, chain }`. */
 export async function signReceiptHalf (identity, a, b, ts) {
-  return firmarMitad(identity, receiptPayload(a, b, ts))
+  return signHalf(identity, receiptPayload(a, b, ts))
 }
 
 // ── Evento de indicador derivado co-firmado (p.ej. ELO) ────────────
@@ -103,7 +103,7 @@ export function eventPayload (indicator, scope, a, b, outcome, ts, aud) {
 
 /** Firma mi mitad del evento con el vault. → `{ sig, signer, chain }`. */
 export async function signEventHalf (identity, indicator, scope, a, b, outcome, ts, aud) {
-  return firmarMitad(identity, eventPayload(indicator, scope, a, b, outcome, ts, aud))
+  return signHalf(identity, eventPayload(indicator, scope, a, b, outcome, ts, aud))
 }
 
 /**
