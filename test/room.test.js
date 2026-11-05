@@ -211,6 +211,24 @@ test('resultado co-firmado para ELO (host gana → winner "a", ambos firman)', a
   assert.equal(hr.coSigned.data.scope, 'g')
 })
 
+test('resultado co-firmado con un createVaultReputation: el destinatario sale de client.audience', async () => {
+  // Así es como lo pasan las apps: `createVaultReputation` no lleva `audience` en la raíz,
+  // sino en su `client`. Leer solo la raíz dejaba todas las partidas sin co-firmar.
+  const reputation = { client: { audience: 'https://rep.dotrino.com' } }
+  const { lobbyA, lobbyB } = await setup(counter, { reputation })
+  const host = await lobbyA.createRoom()
+  const guest = await lobbyB.joinRoom(host.roomId)
+  await tick()
+  host.takeSeat('p1'); guest.takeSeat('p2'); await tick()
+  let hr = null, gr = null
+  host.on('result', r => { hr = r })
+  guest.on('result', r => { gr = r })
+  host.action({ inc: 3 })
+  await tick(8)
+  assert.ok(hr && gr, 'host y guest emiten result')
+  assert.equal(hr.coSigned.data.aud, 'https://rep.dotrino.com')
+})
+
 test('reconexión del HOST: HOST_REKEY mantiene viva la partida para los guests', async () => {
   const { lobbyA, lobbyB } = await setup(counter, { onSeatVacated: 'pause' })
   const host = await lobbyA.createRoom()

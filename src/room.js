@@ -13,10 +13,28 @@ import { K, envelope, roomChannel, ownDiscoveryChannel } from './protocol.js'
 import { createEngine } from './engine.js'
 import { signReceiptHalf, signEventHalf, eventPayload, ratePlayer as repRatePlayer } from './reputation.js'
 
+/**
+ * @typedef {import('./types.js').RoomConfig} RoomConfig
+ * @typedef {import('./types.js').SeatRecord} SeatRecord
+ * @typedef {import('./types.js').Member} Member
+ * @typedef {import('./types.js').RoomState} RoomState
+ * @typedef {import('./types.js').ParsedEnvelope} ParsedEnvelope
+ * @typedef {import('./types.js').ReceiptRecord} ReceiptRecord
+ * @typedef {import('./types.js').PendingResult} PendingResult
+ * @typedef {import('./types.js').SeatStatus} SeatStatus
+ * @typedef {import('./types.js').RoomStatus} RoomStatus
+ * @typedef {import('./transport.js').Transport} Transport
+ */
+
+/** @type {{ WAITING: 'waiting', PLAYING: 'playing', PAUSED: 'paused', ENDED: 'ended' }} */
 export const STATUS = { WAITING: 'waiting', PLAYING: 'playing', PAUSED: 'paused', ENDED: 'ended' }
+/** @type {{ OPEN: 'open', OCCUPIED: 'occupied', DISCONNECTED: 'disconnected' }} */
 export const SEAT = { OPEN: 'open', OCCUPIED: 'occupied', DISCONNECTED: 'disconnected' }
 
 export class Room extends Emitter {
+  /**
+   * @param {{ transport: Transport, gameId: string, roomId: string, role: 'host' | 'guest', config: RoomConfig }} o
+   */
   constructor ({ transport, gameId, roomId, role, config }) {
     super()
     this.transport = transport
@@ -33,6 +51,7 @@ export class Room extends Emitter {
 
     // Estado público unificado (lo que ven los getters). El host lo deriva de su
     // estado autoritativo; el guest lo recibe por STATE.
+    /** @type {RoomState} */
     this._public = this._emptyPublic()
 
     // Estado autoritativo del host (campos de trabajo).
@@ -40,30 +59,45 @@ export class Room extends Emitter {
     // El guest necesita la pubkey del host ANTES de hablar: sin ella no puede sellar.
     // Viene del resumen de la lista de salas o de la invitación; si no, se la pregunta
     // al saludo del transporte (`helloTo`).
+    /** @type {string | null} */
     this.hostPubkey = role === 'host' ? this.myPubkey : (config.hostPubkey || null)
+    /** @type {Record<string, SeatRecord>} */
     this._seats = {}                // id → { id, pubkey, token, name, ready, status, disconnectAt }
+    /** @type {Map<string, Member>} */
     this._members = new Map()       // token → { pubkey, name, verified, nonce, lastSeen }
+    /** @type {RoomStatus} */
     this._status = STATUS.WAITING
+    /** @type {{ winner: string | null, reason?: string } | null} */
     this._result = null
     this._seq = 0
+    /** @type {Map<string, ReturnType<typeof setTimeout>>} */
     this._graceTimers = new Map()   // seatId → timeout
+    /** @type {Map<string, ReceiptRecord>} */
     this._receipts = new Map()      // peerPubkey → { a,b,ts,sigA,sigB }
+    /** @type {Map<string, ReceiptRecord & { peerPubkey: string, token: string }>} */
     this._pendingReceiptSig = new Map() // receiptId → mitad pendiente
+    /** @type {Map<string, PendingResult>} */
     this._pendingResults = new Map()    // resultId → resultado a co-firmar (para ELO)
 
     // Roomids que el host acepta en el campo `r` (incluye el viejo durante una
     // ventana tras reconectar, mientras los guests se re-claven).
     this._acceptedRoomIds = new Set([roomId])
+    /** @type {ReturnType<typeof setTimeout> | null} */
     this._rekeyTimer = null
+    /** @type {ReturnType<typeof setInterval> | null} */
     this._heartbeat = null
 
     // Guest
+    /** @type {string | null} */
     this._hostToken = role === 'guest' ? roomId : null // a quién le mando (cambia si el host reconecta)
     this._lastSeq = -1
+    /** @type {ReturnType<typeof setTimeout> | null} */
     this._joinTimer = null
     this._joinAttempts = 0
+    /** @type {ReturnType<typeof setTimeout> | null} */
     this._hostLostTimer = null
 
+    /** @type {Array<() => void>} */
     this._unsub = []
     this._left = false
     if (role === 'host') this._initSeats()
@@ -78,6 +112,7 @@ export class Room extends Emitter {
   get game () { return this._public.game }
   get version () { return this._public.version }
   get state () { return this._public }
+  /** @returns {string | null} */
   get mySeat () {
     // Host: resuelve por su token (siempre lo tiene, con o sin identidad).
     if (this.isHost) {
@@ -94,6 +129,7 @@ export class Room extends Emitter {
     return this._public.mySeatId || null
   }
 
+  /** @returns {RoomState} */
   _emptyPublic () {
     return { roomId: this.roomId, gameId: this.gameId, name: this.name, hostPubkey: null, status: STATUS.WAITING, seats: {}, spectators: [], result: null, game: null, version: 0 }
   }
@@ -109,13 +145,15 @@ export class Room extends Emitter {
       console.warn('[lobby] requireVerify requested but there is no identity: verification disabled')
       this.config = { ...this.config, requireVerify: false }
     }
-    this.roomId = this.transport.token
-    this._acceptedRoomIds = new Set([this.transport.token])
+    // Tras `connect()` (lo hace `createRoom` antes) siempre hay token.
+    const token = /** @type {string} */ (this.transport.token)
+    this.roomId = token
+    this._acceptedRoomIds = new Set([token])
     this.hostPubkey = this.myPubkey
     this._public.roomId = this.roomId
     this._public.hostPubkey = this.hostPubkey
     // El host es un miembro más (puede sentarse o ser espectador).
-    this._members.set(this.transport.token, { pubkey: this.myPubkey, name: this.myName, verified: true, lastSeen: clock.now() })
+    this._members.set(token, { pubkey: this.myPubkey, name: this.myName, verified: true, lastSeen: clock.now() })
     this._wire()
     // Anunciarse: canal de descubrimiento + canal de presencia de la sala.
     // SIN METADATOS. Aquí se publicaba `{ roomName, gameType }`, que el proxio se queda
@@ -158,24 +196,24 @@ export class Room extends Emitter {
   }
 
   _wire () {
-    const off1 = this.transport.subscribe(this.gameId, (from, env, meta) => {
+    const off1 = this.transport.subscribe(this.gameId, (from, env) => {
       if (this.role === 'host') {
         // INFO_REQUEST es de descubrimiento (pre-join); el resto debe traer un
         // roomId aceptado (el actual o el viejo durante la ventana de re-clave).
         if (env.k !== K.INFO_REQUEST && !this._acceptedRoomIds.has(env.r)) return
-        this._onHostMessage(from, env, meta)
+        this._onHostMessage(from, env)
       } else {
         // HOST_REKEY puede venir del token nuevo del host; se valida por pubkey.
         if (env.k !== K.HOST_REKEY && env.r !== this.roomId) return
-        this._onGuestMessage(from, env, meta)
+        this._onGuestMessage(from, env)
       }
     })
     // rc se recalcula dinámicamente: this.roomId puede cambiar si el host reconecta.
-    const off2 = this.transport.on('peer_disconnected', (token, channel) => {
+    const off2 = this.transport.on('peer_disconnected', (/** @type {string} */ token, /** @type {string | null} */ channel) => {
       if (channel && channel !== roomChannel(this.gameId, this.roomId)) return
       this._onPeerGone(token)
     })
-    const off3 = this.transport.on('channel_left', (channel, token) => {
+    const off3 = this.transport.on('channel_left', (/** @type {string} */ channel, /** @type {string} */ token) => {
       if (channel === roomChannel(this.gameId, this.roomId)) this._onPeerGone(token)
     })
     const off4 = this.transport.on('reconnect', () => this._onReconnect())
@@ -186,12 +224,16 @@ export class Room extends Emitter {
   //  API PÚBLICA (host y guest)
   // ════════════════════════════════════════════════════════════════
 
-  /** Tomar un asiento libre (si se omite, el primero disponible). */
+  /**
+   * Tomar un asiento libre (si se omite, el primero disponible).
+   * @param {string | null} [seatId]
+   * @returns {boolean}
+   */
   takeSeat (seatId) {
     if (this.isHost) {
       const id = seatId || this._firstOpenSeat()
       if (!id) return false
-      if (this._occupySeat(id, this.transport.token, this.myPubkey, this.myName)) this._afterSeatChange()
+      if (this._occupySeat(id, /** @type {string} */ (this.transport.token), this.myPubkey, this.myName)) this._afterSeatChange()
       return true
     }
     this._sendHost(K.SEAT_TAKE, { seat: seatId || null })
@@ -200,32 +242,44 @@ export class Room extends Emitter {
 
   /** Dejar el asiento (paso a espectador). */
   leaveSeat () {
-    if (this.isHost) { if (this._vacateByToken(this.transport.token, { voluntary: true })) this._afterSeatChange() }
+    if (this.isHost) { if (this._vacateByToken(/** @type {string} */ (this.transport.token), { voluntary: true })) this._afterSeatChange() }
     else this._sendHost(K.SEAT_LEAVE, {})
   }
 
-  /** Marcar/desmarcar "listo". */
+  /**
+   * Marcar/desmarcar "listo".
+   * @param {boolean} [ready]
+   */
   setReady (ready = true) {
-    if (this.isHost) { if (this._setReady(this.transport.token, !!ready)) this._afterSeatChange() }
+    if (this.isHost) { if (this._setReady(/** @type {string} */ (this.transport.token), !!ready)) this._afterSeatChange() }
     else this._sendHost(K.READY, { ready: !!ready })
   }
 
   /** Volverse espectador explícitamente. */
   spectate () { this.leaveSeat() }
 
-  /** Enviar una acción de juego al motor autoritativo. */
+  /**
+   * Enviar una acción de juego al motor autoritativo.
+   * @param {any} action  la jugada: su forma la decide el juego
+   */
   action (action) {
-    if (this.isHost) this._applyAction(this.transport.token, action)
+    if (this.isHost) this._applyAction(/** @type {string} */ (this.transport.token), action)
     else this._sendHost(K.ACTION, { action })
   }
 
-  /** Mensaje de chat (difundido por el host a toda la sala). */
+  /**
+   * Mensaje de chat (difundido por el host a toda la sala).
+   * @param {string} text
+   */
   chat (text) {
     if (this.isHost) this._broadcastEvent('chat', { from: this.myPubkey, name: this.myName, text: String(text || '').slice(0, 500), ts: clock.now() })
     else this._sendHost(K.CHAT, { text })
   }
 
-  /** Relay opaco (juegos sin motor que sincronizan su propio estado). */
+  /**
+   * Relay opaco (juegos sin motor que sincronizan su propio estado).
+   * @param {any} data  lo que el juego quiera mandar
+   */
   send (data) {
     if (this.isHost) this._broadcastEvent('message', { from: this.myPubkey, data })
     else this._sendHost(K.RELAY, { data })
@@ -241,19 +295,26 @@ export class Room extends Emitter {
   /**
    * Calificar a un co-jugador: lo agrega a contactos del vault y atesta en el
    * registro, adjuntando el recibo de partida co-firmado si existe (→ txBound).
+   * @param {string} pubkey
+   * @param {number | Record<string, number>} valueOrIndicators
+   * @param {import('./types.js').RatePlayerOptions} [opts]
    */
   ratePlayer (pubkey, valueOrIndicators, opts = {}) {
     const receipt = this._receipts.get(pubkey)
     const token = this._tokenByPubkey(pubkey)
     return repRatePlayer(this.identity, this.reputation, pubkey, valueOrIndicators, {
-      ...opts, receipt: receipt && receipt.sigB ? receipt : opts.receipt, token
+      ...opts, receipt: receipt && receipt.sigB ? /** @type {import('./types.js').Receipt} */ (receipt) : opts.receipt, token
     })
   }
 
-  /** Recibo co-firmado entre yo y `pubkey` (o null si no se completó). */
+  /**
+   * Recibo co-firmado entre yo y `pubkey` (o null si no se completó).
+   * @param {string} pubkey
+   * @returns {import('./types.js').Receipt | null}
+   */
   matchReceipt (pubkey) {
     const r = this._receipts.get(pubkey)
-    return r && r.sigA && r.sigB ? r : null
+    return r && r.sigA && r.sigB ? /** @type {import('./types.js').Receipt} */ (r) : null
   }
 
   /** Salir de la sala y liberar recursos. */
@@ -282,6 +343,10 @@ export class Room extends Emitter {
   //  HOST: manejo de mensajes de guests
   // ════════════════════════════════════════════════════════════════
 
+  /**
+   * @param {string} from
+   * @param {ParsedEnvelope} env
+   */
   _onHostMessage (from, env) {
     const d = env.d || {}
     switch (env.k) {
@@ -303,6 +368,10 @@ export class Room extends Emitter {
     }
   }
 
+  /**
+   * @param {string} from
+   * @param {any} d  lo que mandó el guest
+   */
   _hostSeatTake (from, d) {
     const m = this._members.get(from)
     if (!m) return
@@ -313,11 +382,16 @@ export class Room extends Emitter {
     if (this._occupySeat(id, from, m.pubkey, m.name)) this._afterSeatChange()
   }
 
+  /**
+   * @param {string} from
+   * @param {any} d  lo que mandó el guest
+   */
   _hostHello (from, d) {
     const claimedPubkey = d.pubkey || null
     const name = (d.name && String(d.name).slice(0, 40)) || null
     // Mutar en sitio para preservar campos en vuelo (verified, nonce, pendingSeat)
     // ante reintentos de HELLO.
+    /** @type {Member} */
     const m = this._members.get(from) || { verified: !this.config.requireVerify }
     m.pubkey = claimedPubkey
     if (name) m.name = name
@@ -333,9 +407,11 @@ export class Room extends Emitter {
     this._sendStateTo(from)
   }
 
+  /** @param {string} from */
   async _sendVerifyChallenge (from) {
     try {
-      const { nonce } = await this.identity.makeChallenge()
+      // Solo se llama con identidad (ver `_hostHello`); sin ella lanzaría y se expulsa igual.
+      const { nonce } = await /** @type {import('./types.js').LobbyIdentity} */ (this.identity).makeChallenge()
       const m = this._members.get(from); if (m) m.nonce = nonce
       this._sendTo(from, K.VERIFY_CHALLENGE, { nonce })
     } catch (_) {
@@ -346,11 +422,16 @@ export class Room extends Emitter {
     }
   }
 
+  /**
+   * @param {string} from
+   * @param {any} d  la respuesta firmada del guest
+   */
   async _hostVerifyResp (from, d) {
     if (!this.identity) return
     try {
       const res = await this.identity.verifyResponse(d)
       if (!res || !res.ok) { this._sendTo(from, K.KICKED, { reason: 'verify-failed' }); this._members.delete(from); return }
+      /** @type {Member} */
       const m = this._members.get(from) || {}
       m.verified = true
       m.pubkey = res.publickey
@@ -359,6 +440,7 @@ export class Room extends Emitter {
     } catch (_) {}
   }
 
+  /** @param {string} from */
   async _admit (from) {
     const m = this._members.get(from)
     if (!m) return
@@ -379,6 +461,10 @@ export class Room extends Emitter {
     this._afterSeatChange()
   }
 
+  /**
+   * @param {string} from
+   * @param {any} d  la mitad del guest
+   */
   _hostReceiptSign (from, d) {
     const rec = this._pendingReceiptSig.get(d.receiptId)
     if (!rec || from !== rec.token) return // sólo el destinatario del recibo puede co-firmarlo
@@ -399,21 +485,31 @@ export class Room extends Emitter {
     }
   }
 
+  /** @returns {string | null} */
   _firstOpenSeat () {
     for (const id of this.config.seats.ids) if (this._seats[id].status === SEAT.OPEN) return id
     return null
   }
 
+  /**
+   * @param {string | null} token
+   * @returns {string | null}
+   */
   _seatIdByToken (token) {
     for (const id of this.config.seats.ids) if (this._seats[id].token === token) return id
     return null
   }
 
+  /**
+   * @param {string} pubkey
+   * @returns {string | null}
+   */
   _tokenByPubkey (pubkey) {
     for (const [t, m] of this._members) if (m.pubkey && m.pubkey === pubkey) return t
     return null
   }
 
+  /** @param {string} from */
   _memberOk (from) {
     const m = this._members.get(from)
     if (!m) return false
@@ -421,6 +517,13 @@ export class Room extends Emitter {
     return true
   }
 
+  /**
+   * @param {string | null | undefined} seatId
+   * @param {string} token
+   * @param {string | null | undefined} pubkey
+   * @param {string | null | undefined} name
+   * @returns {boolean}
+   */
   _occupySeat (seatId, token, pubkey, name) {
     if (!seatId || !this._seats[seatId]) return false
     const seat = this._seats[seatId]
@@ -434,6 +537,10 @@ export class Room extends Emitter {
     return true
   }
 
+  /**
+   * @param {string} token
+   * @param {boolean} ready
+   */
   _setReady (token, ready) {
     const id = this._seatIdByToken(token)
     if (!id) return false
@@ -441,6 +548,10 @@ export class Room extends Emitter {
     return true
   }
 
+  /**
+   * @param {string} token
+   * @param {{ voluntary?: boolean }} [opts]
+   */
   _vacateByToken (token, { voluntary } = {}) {
     const id = this._seatIdByToken(token)
     if (!id) return false
@@ -450,12 +561,17 @@ export class Room extends Emitter {
     return true
   }
 
+  /** @param {string} id */
   _clearSeat (id) {
     const s = this._seats[id]
     s.token = null; s.pubkey = null; s.name = null; s.ready = false; s.status = SEAT.OPEN; s.disconnectAt = null
     this._clearGrace(id)
   }
 
+  /**
+   * @param {string} token
+   * @param {string | null | undefined} pubkey
+   */
   _reclaimSeat (token, pubkey) {
     if (!pubkey) return false
     for (const id of this.config.seats.ids) {
@@ -471,7 +587,13 @@ export class Room extends Emitter {
     return false
   }
 
+  /**
+   * @param {string} token
+   * @param {string | null} [pubkey]
+   * @param {string | null} [name]
+   */
   _ensureMember (token, pubkey, name) {
+    /** @type {Member} */
     const m = this._members.get(token) || { verified: !this.config.requireVerify }
     if (pubkey) m.pubkey = pubkey
     if (name) m.name = name
@@ -479,16 +601,22 @@ export class Room extends Emitter {
     this._members.set(token, m)
   }
 
+  /** @param {string} token */
   _ensureSpectator (token) {
     if (!this.config.allowSpectators) return
     if (this._seatIdByToken(token)) return
     this._ensureMember(token)
   }
 
+  /** @param {string} from */
   _touch (from) { const m = this._members.get(from); if (m) m.lastSeen = clock.now() }
 
   // ── Política de asiento vacante / desconexión ──────────────────
 
+  /**
+   * @param {string} seatId
+   * @param {string | null} [excludeToken]
+   */
   _applyVacancyPolicy (seatId, excludeToken = null) {
     const policy = this.config.onSeatVacated
     if (this._status !== STATUS.PLAYING && this._status !== STATUS.PAUSED) return
@@ -501,6 +629,7 @@ export class Room extends Emitter {
     }
   }
 
+  /** @param {string} token */
   _onPeerGone (token) {
     if (this.role === 'guest') {
       if (token === this._hostToken) this._onHostLost()
@@ -523,6 +652,7 @@ export class Room extends Emitter {
     this._afterStateChange()
   }
 
+  /** @param {string} seatId */
   _startGrace (seatId) {
     this._clearGrace(seatId)
     const ms = this.config.disconnectGraceMs
@@ -539,11 +669,16 @@ export class Room extends Emitter {
     this._graceTimers.set(seatId, t)
   }
 
+  /** @param {string} seatId */
   _clearGrace (seatId) {
     const t = this._graceTimers.get(seatId)
     if (t) { clearTimeout(t); this._graceTimers.delete(seatId) }
   }
 
+  /**
+   * @param {string} seatId
+   * @param {string | null} [excludeToken]
+   */
   _fillFromSpectators (seatId, excludeToken = null) {
     for (const [token, m] of this._members) {
       if (token === excludeToken) continue // no re-sentar al que se acaba de ir
@@ -579,6 +714,7 @@ export class Room extends Emitter {
     this._broadcastEvent('started', { ts: clock.now() })
   }
 
+  /** @param {{ winner: string | null, reason?: string } | null | undefined} result */
   _endGame (result) {
     this._status = STATUS.ENDED
     this._result = result || { winner: null, reason: 'ended' }
@@ -589,6 +725,10 @@ export class Room extends Emitter {
     this._offerResults()
   }
 
+  /**
+   * @param {string} token
+   * @param {any} action  la jugada: su forma la decide el juego
+   */
   _applyAction (token, action) {
     if (this._status !== STATUS.PLAYING) { this._sendTo(token, K.EVENT, { event: 'rejected', data: { reason: 'not-playing' } }); return }
     const seat = this._seatIdByToken(token)
@@ -597,7 +737,7 @@ export class Room extends Emitter {
     try {
       this.engine.apply(seat, action, this._seatsSnapshot())
     } catch (e) {
-      this._sendTo(token, K.EVENT, { event: 'rejected', data: { reason: (e && e.message) || 'invalid' } })
+      this._sendTo(token, K.EVENT, { event: 'rejected', data: { reason: (e && /** @type {Error} */ (e).message) || 'invalid' } })
       return
     }
     const over = this.engine.checkOver()
@@ -616,7 +756,8 @@ export class Room extends Emitter {
       try {
         const a = this.myPubkey, b = s.pubkey
         const ts = clock.now() + i // ts distinto por par → receiptId no adivinable entre peers
-        const halfA = await signReceiptHalf(this.identity, a, b, ts)
+        // Arriba se sale si no hay identidad.
+        const halfA = await signReceiptHalf(/** @type {import('./types.js').LobbyIdentity} */ (this.identity), a, b, ts)
         const receiptId = `${ts}:${ids[i]}`
         // La mitad viaja entera (firma + quién firmó + su cadena): el registro comprueba
         // que ese aparato habla por ese jugador, no que la llave del jugador firmó.
@@ -641,14 +782,15 @@ export class Room extends Emitter {
       if (!s.pubkey || samePubkey(s.pubkey, this.myPubkey) || !s.token) continue
       try {
         const a = this.myPubkey, b = s.pubkey
+        /** @type {'a' | 'b' | 'draw'} */
         const outcome = winnerPub ? (samePubkey(winnerPub, a) ? 'a' : (samePubkey(winnerPub, b) ? 'b' : 'draw')) : 'draw'
         const ts = clock.now() + i
         // El destinatario del registro va DENTRO de lo que firman los dos. Sin registro
         // cableado no hay a quién publicar, así que no se co-firma nada.
-        const aud = this.reputation?.audience
+        const aud = this._registryAudience
         if (!aud) continue
         const data = eventPayload(indicator, scope, a, b, outcome, ts, aud)
-        const halfA = await signEventHalf(this.identity, indicator, scope, a, b, outcome, ts, aud)
+        const halfA = await signEventHalf(/** @type {import('./types.js').LobbyIdentity} */ (this.identity), indicator, scope, a, b, outcome, ts, aud)
         const resultId = `res:${ts}:${ids[i]}`
         this._pendingResults.set(resultId, { data, sigA: halfA.sig, signerA: halfA.signer, chainA: halfA.chain, token: s.token })
         this._sendTo(s.token, K.RESULT_OFFER, { resultId, data, sigA: halfA.sig, signerA: halfA.signer, chainA: halfA.chain })
@@ -656,6 +798,10 @@ export class Room extends Emitter {
     }
   }
 
+  /**
+   * @param {string} from
+   * @param {any} d  la mitad del guest
+   */
   _hostResultSign (from, d) {
     const rec = this._pendingResults.get(d.resultId)
     if (!rec || from !== rec.token) return // sólo el destinatario co-firma su resultado
@@ -666,6 +812,11 @@ export class Room extends Emitter {
   }
 
   // Ganador relativo (a/b/draw) según lo que YO vi (anti-trampa del guest).
+  /**
+   * @param {string} a
+   * @param {string} b
+   * @param {{ winner: string | null } | null} result
+   */
   _relativeWinner (a, b, result) {
     const seat = result && result.winner
     const pub = seat ? (this._public.seats && this._public.seats[seat] && this._public.seats[seat].pubkey) : null
@@ -675,6 +826,7 @@ export class Room extends Emitter {
     return 'draw'
   }
 
+  /** @param {any} d  lo que ofreció el host */
   async _guestResultOffer (d) {
     if (!this.identity || !this.myPubkey || !d.data) return
     const { indicator, scope, a, b, outcome, ts } = d.data
@@ -686,7 +838,8 @@ export class Room extends Emitter {
     try {
       // Se co-firma el `data` TAL CUAL vino, destinatario incluido: si el host propusiera
       // otro registro, se firmaría para ese — así que se comprueba antes de firmar.
-      if (this.reputation?.audience && d.data.aud !== this.reputation.audience) return
+      const aud = this._registryAudience
+      if (aud && d.data.aud !== aud) return
       const halfB = await signEventHalf(this.identity, indicator, scope, a, b, outcome, ts, d.data.aud)
       this._sendHost(K.RESULT_SIGN, { resultId: d.resultId, sig: halfB.sig, signer: halfB.signer, chain: halfB.chain })
       this.emit('result', { indicator, scope, a, b, outcome, coSigned: { data: d.data, sigA: d.sigA, signerA: d.signerA, chainA: d.chainA, sigB: halfB.sig, signerB: halfB.signer, chainB: halfB.chain } })
@@ -697,6 +850,10 @@ export class Room extends Emitter {
   //  GUEST: manejo de mensajes del host
   // ════════════════════════════════════════════════════════════════
 
+  /**
+   * @param {string} from
+   * @param {ParsedEnvelope} env
+   */
   _onGuestMessage (from, env) {
     const d = env.d || {}
     if (env.k === K.HOST_REKEY) { this._guestRekey(from, d); return } // viene del token nuevo
@@ -713,6 +870,10 @@ export class Room extends Emitter {
     }
   }
 
+  /**
+   * @param {any} data  el estado que manda el host
+   * @param {number | null} seq
+   */
   _guestState (data, seq) {
     if (typeof seq === 'number') {
       if (seq <= this._lastSeq) return // estado viejo / fuera de orden
@@ -725,6 +886,7 @@ export class Room extends Emitter {
     this.emit('state', this._public.game)
   }
 
+  /** @param {any} d  el evento que manda el host */
   _guestEvent (d) {
     const ev = d.event
     this.emit('event', d)
@@ -738,6 +900,7 @@ export class Room extends Emitter {
     else if (ev === 'reconnected' || ev === 'seat-expired') { /* el STATE que sigue refleja el cambio */ }
   }
 
+  /** @param {any} d  el reto del host */
   async _guestVerify (d) {
     if (!this.identity || !d.nonce) return
     try {
@@ -746,6 +909,7 @@ export class Room extends Emitter {
     } catch (_) {}
   }
 
+  /** @param {any} d  la mitad del host */
   async _guestReceiptOffer (d) {
     if (!this.identity || !this.myPubkey || !d.receipt) return
     const { a, b, ts } = d.receipt
@@ -796,7 +960,8 @@ export class Room extends Emitter {
       for (let attempt = 0; attempt < 4 && !this.hostPubkey; attempt++) {
         try {
           this.hostPubkey = await this.transport.peerIdentity(token, { timeout: 1500 })
-        } catch (e) {
+        } catch (thrown) {
+          const e = /** @type {Error & { code?: string } | undefined} */ (thrown)
           if (this._left) return
           if (attempt === 3) {
             // Se dice en voz alta: sin saber quién es el host no hay a quién sellarle y
@@ -843,7 +1008,7 @@ export class Room extends Emitter {
         for (const m of this._members.values()) {
           if (m.pubkey && !samePubkey(m.pubkey, this.myPubkey)) {
             this.transport.sendSealedByPubkey(m.pubkey, this._env(K.HOST_REKEY, { oldRoomId, newRoomId: newToken, hostPubkey: this.myPubkey }))
-              .catch((e) => console.warn(`[lobby] sealed HOST_REKEY failed (${e && e.code}):`, e && e.message))
+              .catch((/** @type {Error & { code?: string }} */ e) => console.warn(`[lobby] sealed HOST_REKEY failed (${e && e.code}):`, e && e.message))
           }
         }
         // Dejar de aceptar el roomId viejo tras una ventana de transición.
@@ -865,6 +1030,10 @@ export class Room extends Emitter {
     }
   }
 
+  /**
+   * @param {string} from
+   * @param {any} d  el aviso del host
+   */
   _guestRekey (from, d) {
     if (!d || !d.newRoomId) return
     // Validar que el aviso viene del host real (por pubkey conocido del STATE).
@@ -900,12 +1069,15 @@ export class Room extends Emitter {
     this.emit('state', this._public.game)
   }
 
+  /** @returns {string[]} */
   _recipients () {
+    /** @type {Set<string>} */
     const set = new Set()
     for (const token of this._members.keys()) if (token && token !== this.transport.token) set.add(token)
     return [...set]
   }
 
+  /** @param {string} token */
   _sendStateTo (token) {
     const seat = this._seatIdByToken(token)
     this._sendTo(token, K.STATE, this._snapshot(seat), this._seq)
@@ -913,8 +1085,10 @@ export class Room extends Emitter {
 
   // El resumen lleva el nombre de la sala y los apodos de quienes están dentro, así que
   // va sellado a quien preguntó — que se sabe quién es porque saludó antes de preguntar.
+  /** @param {string} token */
   _sendInfoTo (token) { this._sendTo(token, K.INFO, { summary: this._summary() }) }
 
+  /** @returns {import('./types.js').RoomSummary} */
   _summary () {
     const seatsArr = this.config.seats.ids.map(id => ({ id, status: this._seats[id].status, name: this._seats[id].name }))
     const open = seatsArr.filter(s => s.status === SEAT.OPEN).length
@@ -925,6 +1099,10 @@ export class Room extends Emitter {
     }
   }
 
+  /**
+   * @param {string | null} seat
+   * @returns {Omit<RoomState, 'version'>}
+   */
   _snapshot (seat) {
     return {
       roomId: this.roomId, gameId: this.gameId, name: this.name, hostPubkey: this.hostPubkey,
@@ -934,7 +1112,9 @@ export class Room extends Emitter {
     }
   }
 
+  /** @returns {RoomState['seats']} */
   _publicSeats () {
+    /** @type {RoomState['seats']} */
     const out = {}
     for (const id of this.config.seats.ids) {
       const s = this._seats[id]
@@ -943,7 +1123,9 @@ export class Room extends Emitter {
     return out
   }
 
+  /** @returns {RoomState['spectators']} */
   _publicSpectators () {
+    /** @type {RoomState['spectators']} */
     const out = []
     for (const [token, m] of this._members) {
       if (this._seatIdByToken(token)) continue
@@ -952,7 +1134,9 @@ export class Room extends Emitter {
     return out
   }
 
+  /** @returns {import('./types.js').ReducerCtx['seats']} */
   _seatsSnapshot () {
+    /** @type {import('./types.js').ReducerCtx['seats']} */
     const out = {}
     for (const id of this.config.seats.ids) {
       const s = this._seats[id]
@@ -961,6 +1145,10 @@ export class Room extends Emitter {
     return out
   }
 
+  /**
+   * @param {string} event
+   * @param {unknown} data
+   */
   _broadcastEvent (event, data) {
     if (this.role !== 'host') return
     for (const token of this._recipients()) this._sendTo(token, K.EVENT, { event, data })
@@ -977,6 +1165,7 @@ export class Room extends Emitter {
   _allOccupiedReady () { for (const id of this.config.seats.ids) { const s = this._seats[id]; if (s.status === SEAT.OCCUPIED && !s.ready) return false } return true }
   _hasDisconnectedSeat () { for (const id of this.config.seats.ids) if (this._seats[id].status === SEAT.DISCONNECTED) return true; return false }
   _spectatorCount () { let n = 0; for (const token of this._members.keys()) if (!this._seatIdByToken(token)) n++; return n }
+  /** @param {string} excludeId */
   _otherSeatsWinner (excludeId) {
     const others = this.config.seats.ids.filter(id => id !== excludeId && this._seats[id].status === SEAT.OCCUPIED)
     return others.length === 1 ? others[0] : null
@@ -984,12 +1173,31 @@ export class Room extends Emitter {
 
   // ── Envío ──────────────────────────────────────────────────────
   get _gate () { return this.config.gate || null }
+
+  /**
+   * PARA QUIÉN se co-firman los eventos: el origen del registro de reputación. Un
+   * `createVaultReputation` lo lleva en `client.audience` (no en la raíz): leer solo
+   * `reputation.audience` dejaba sin co-firmar todos los resultados (ELO) de las apps.
+   * @returns {string | undefined}
+   */
+  get _registryAudience () {
+    const r = this.reputation
+    return r ? (r.audience || r.client?.audience) : undefined
+  }
+
+  /**
+   * @param {string} kind
+   * @param {unknown} [data]
+   * @param {number} [seq]
+   */
   _env (kind, data, seq) { return envelope(this.gameId, this.roomId, kind, data, seq) }
 
   /**
    * Quién está detrás de un token. Tres fuentes, y ninguna es el proxio diciendo por su
    * cuenta quién es quién: lo que la sala ya sabe (sus miembros, o que es el host) y lo
    * que el otro dijo de sí mismo en el saludo del transporte.
+   * @param {string} token
+   * @returns {string | null}
    */
   _peerPubkeyFor (token) {
     if (this.isHost) {
@@ -1005,11 +1213,15 @@ export class Room extends Emitter {
   /**
    * TODO LO DE LA SALA SALE SELLADO. Si no se sabe a qué identidad, no se manda: no hay
    * camino de vuelta al texto en claro, ni siquiera «solo por esta vez».
+   * @param {string} token
+   * @param {string} kind
+   * @param {unknown} [data]
+   * @param {number} [seq]
    * @param {string} [peerPubkey] cuando el destinatario aún no es miembro (presentación)
    */
   _sendTo (token, kind, data, seq, peerPubkey) {
-    const peer = peerPubkey || this._peerPubkeyFor(token)
-    this.transport.sendSealedTo(token, this._env(kind, data, seq), peer).catch((e) => {
+    const peer = peerPubkey || this._peerPubkeyFor(token) || undefined
+    this.transport.sendSealedTo(token, this._env(kind, data, seq), peer).catch((/** @type {Error & { code?: string }} */ e) => {
       // Por `code`, nunca por la frase: `no-encpub` (el otro lado es viejo y no anuncia
       // llave) no se arregla igual que `encpub-unverified` (llegó una llave que esa
       // identidad no firmó) ni que un fallo de red.
@@ -1019,5 +1231,9 @@ export class Room extends Emitter {
     })
   }
 
+  /**
+   * @param {string} kind
+   * @param {unknown} data
+   */
   _sendHost (kind, data) { this._sendTo(this._hostToken || this.roomId, kind, data) }
 }

@@ -4,17 +4,13 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": [
-      "ES2022"
+      "ES2022",
+      "DOM"
     ],
     "allowJs": true,
     "checkJs": true,
-    "strict": false,
-    "noImplicitAny": false,
-    "strictNullChecks": false,
+    "strict": true,
     "skipLibCheck": true,
-    "esModuleInterop": true,
-    "resolveJsonModule": true,
-    "baseUrl": ".",
     "noEmit": true,
     "types": [
       "node"
@@ -22,17 +18,9 @@
   },
   "include": [
     "src/**/*.js",
-    "src/**/*.mjs",
-    "src/**/*.d.ts",
-    "bin/**/*.js",
-    "server.js",
-    "index.js"
+    "test/contract.check.js"
   ],
   "exclude": [
-    "node_modules",
-    "dist",
-    "coverage",
-    "**/*.test.*",
-    "**/*.spec.*"
+    "node_modules"
   ]
 }

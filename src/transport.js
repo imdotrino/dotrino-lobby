@@ -36,7 +36,15 @@ import { parseEnvelope } from './protocol.js'
  */
 const SEAL_APP = 'dotrino-lobby'
 
+/**
+ * @typedef {import('./types.js').LobbyProxy} LobbyProxy
+ * @typedef {import('./types.js').LobbyIdentity} LobbyIdentity
+ * @typedef {import('./types.js').SubscribeFn} SubscribeFn
+ */
+
+/** @type {typeof import('@dotrino/proxy-client') | null} */
 let _proxyModule = null
+/** @type {(() => Promise<LobbyIdentity>) | null} */
 let _defaultIdentityConnect = null
 
 // Carga perezosa de los paquetes del ecosistema (peer deps). Permite testear con
@@ -49,49 +57,73 @@ async function loadProxyModule () {
 async function loadIdentity () {
   if (_defaultIdentityConnect) return _defaultIdentityConnect
   const mod = await import('@dotrino/identity')
-  _defaultIdentityConnect = mod.Identity.connect.bind(mod.Identity)
-  return _defaultIdentityConnect
+  const connect = /** @type {() => Promise<LobbyIdentity>} */ (/** @type {unknown} */ (mod.Identity.connect.bind(mod.Identity)))
+  _defaultIdentityConnect = connect
+  return connect
 }
 
 /** Error con `code`: los fallos se comprueban por el código, nunca por la frase. */
 export class Transport extends Emitter {
   /**
-   * @param {object} opts
-   * @param {object} [opts.proxy]    cliente proxy ya creado (si no, se usa el singleton)
-   * @param {object} [opts.identity] instancia de Identity ya conectada (para identify/firmas)
-   * @param {string} [opts.url]      URL del proxy
+   * @param {object} [opts]
+   * @param {LobbyProxy | null} [opts.proxy]    cliente proxy ya creado (si no, se usa el singleton)
+   * @param {LobbyIdentity | null} [opts.identity] instancia de Identity ya conectada (para identify/firmas)
+   * @param {string | null} [opts.url]      URL del proxy
    */
   constructor (opts = {}) {
     super()
+    /** @type {LobbyProxy | null} */
     this.proxy = opts.proxy || null
+    /** @type {LobbyIdentity | null} */
     this.identity = opts.identity || null
     this.url = opts.url || null
     this._ready = false
     this._wired = false
+    /** @type {Promise<string | null> | null} */
     this._connecting = null
+    /** @type {string | null} */
     this._myEncPub = null
+    /** @type {Map<string, Set<SubscribeFn>>} */
     this._subs = new Map() // gameId → Set<fn(from, env, meta)>
   }
 
+  /**
+   * El cliente del proxio, para lo que solo se llama con él puesto (tras `connect()`, o porque
+   * se pasó al crear). Sin él, la llamada lanza como siempre: el tipo solo quita el `null`.
+   * @returns {LobbyProxy}
+   */
+  get _px () { return /** @type {LobbyProxy} */ (this.proxy) }
+  /**
+   * La identidad, con la misma salvedad que `_px`.
+   * @returns {LobbyIdentity}
+   */
+  get _id () { return /** @type {LobbyIdentity} */ (this.identity) }
+
+  /** @returns {string | null} */
   get token () { return this.proxy ? this.proxy.token : null }
   /** Id del proxio al que estamos conectados (12 chars, derivado de su llave). */
   get node () { return this.proxy ? (this.proxy.node || null) : null }
   /** Ese proxio + los que conoce. Es a quiénes se les pregunta por salas. */
+  /** @returns {string[]} */
   get knownNodes () { return (this.proxy && this.proxy.knownNodes) || [] }
   get isReady () { return this._ready && !!this.token }
   /** Mi llave de cifrado (la pública): con ella me sellan los demás. */
   get myEncPub () { return this._myEncPub }
 
-  /** Conecta (si hace falta) e identifica con el vault. Idempotente. */
+  /**
+   * Conecta (si hace falta) e identifica con el vault. Idempotente.
+   * @returns {Promise<string | null>}  mi token
+   */
   async connect () {
     if (this.isReady) return this.token
     if (this._connecting) return this._connecting
     this._connecting = (async () => {
       const mod = await loadProxyModule()
       if (!this.proxy) {
-        this.proxy = mod.getWebSocketProxyClient(this.url ? { url: this.url } : undefined)
+        this.proxy = /** @type {LobbyProxy} */ (mod.getWebSocketProxyClient(this.url ? { url: this.url } : undefined))
       }
-      if (this.url && this.proxy.updateConfig) this.proxy.updateConfig({ url: this.url })
+      const proxy = this.proxy
+      if (this.url && proxy.updateConfig) proxy.updateConfig({ url: this.url })
       if (!this.identity) {
         const connect = await loadIdentity()
         this.identity = await connect()
@@ -105,7 +137,7 @@ export class Transport extends Emitter {
       }
       await this._wireSealing(mod)
       this._wire()
-      await this.proxy.connect()
+      await proxy.connect()
       await this._identify()
       this._ready = true
       this.emit('ready', this.token)
@@ -124,23 +156,26 @@ export class Transport extends Emitter {
    * que es durable: una llave de sesión se perdería en cada recarga y dejaría sin abrir
    * lo que alguien nos hubiera sellado mientras (las invitaciones esperan 24 h).
    */
+  /** @param {typeof import('@dotrino/proxy-client')} mod */
   async _wireSealing (mod) {
     // Esto va SIEMPRE, incluso si otro módulo ya configuró el cliente: `requireSealed`
     // solo se puede encender, y es la mitad que no se puede perder por el camino.
-    this.proxy.updateConfig({ requireSealed: true })
-    if (this.proxy.myEncPub && this.proxy.sealing) { this._myEncPub = this.proxy.myEncPub; return }
+    const proxy = this._px
+    const identity = this._id
+    proxy.updateConfig({ requireSealed: true })
+    if (proxy.myEncPub && proxy.sealing) { this._myEncPub = proxy.myEncPub; return }
     if (typeof mod.identitySealing !== 'function') {
       throw errorWithCode('[lobby] @dotrino/proxy-client >= 0.21.0 required (identitySealing)', 'no-sealing-support')
     }
-    if (typeof this.identity.getEncryptionPubkey !== 'function') {
+    if (typeof identity.getEncryptionPubkey !== 'function') {
       throw errorWithCode('[lobby] this identity exposes no getEncryptionPubkey()', 'no-encpub')
     }
-    const encPub = await this.identity.getEncryptionPubkey()
+    const encPub = await identity.getEncryptionPubkey()
     if (!encPub) throw errorWithCode('[lobby] the vault returned no encryption key', 'no-encpub')
     this._myEncPub = encPub
-    this.proxy.updateConfig({
+    proxy.updateConfig({
       myEncPub: encPub,
-      sealing: mod.identitySealing(this.identity, { app: SEAL_APP })
+      sealing: mod.identitySealing(identity, { app: SEAL_APP })
     })
   }
 
@@ -150,15 +185,16 @@ export class Transport extends Emitter {
 
     // Reconexión: el proxy reasigna token; reidentificamos y avisamos para que
     // las salas vuelvan a anunciarse / re-saludar.
+    const proxy = this._px
     let firstToken = false
-    this.proxy.on('token', async () => {
+    proxy.on('token', async () => {
       if (!firstToken) { firstToken = true; return } // el primer token lo maneja connect()
       try { await this._identify() } catch (e) { console.warn('[lobby] re-identify failed:', e) }
       this.emit('reconnect', this.token)
       this.emit('ready', this.token)
     })
 
-    this.proxy.on('message', (from, payload, meta) => {
+    proxy.on('message', (/** @type {string} */ from, /** @type {unknown} */ payload, /** @type {import('./types.js').MessageMeta} */ meta) => {
       const env = parseEnvelope(payload)
       if (!env) return
       // LO QUE NO VIENE SELLADO SE TIRA. Con `requireSealed` el pilar ya no entrega
@@ -177,13 +213,13 @@ export class Transport extends Emitter {
     })
 
     // Eventos de presencia (no namespaced; las salas filtran por canal).
-    this.proxy.on('peer_disconnected', (token, channel) => this.emit('peer_disconnected', token, channel || null))
+    proxy.on('peer_disconnected', (/** @type {string} */ token, /** @type {string | undefined} */ channel) => this.emit('peer_disconnected', token, channel || null))
     // «Ese token es esta identidad», del saludo del transporte. Es lo que permite
     // sellarle a alguien a quien solo conocíamos por su dirección.
-    this.proxy.on('peer_identity', (token, publickey) => this.emit('peer_identity', token, publickey))
-    this.proxy.on('channel_joined', (channel, token) => this.emit('channel_joined', channel, token))
-    this.proxy.on('channel_left', (channel, token) => this.emit('channel_left', channel, token))
-    this.proxy.on('disconnect', (d) => this.emit('disconnect', d))
+    proxy.on('peer_identity', (/** @type {string} */ token, /** @type {string} */ publickey) => this.emit('peer_identity', token, publickey))
+    proxy.on('channel_joined', (/** @type {string} */ channel, /** @type {string} */ token) => this.emit('channel_joined', channel, token))
+    proxy.on('channel_left', (/** @type {string} */ channel, /** @type {string} */ token) => this.emit('channel_left', channel, token))
+    proxy.on('disconnect', (/** @type {unknown} */ d) => this.emit('disconnect', d))
   }
 
   async _identify () {
@@ -191,7 +227,8 @@ export class Transport extends Emitter {
     const me = this.identity.me
     const publickey = me && me.publickey
     if (!publickey) return
-    const sign = (d) => this.identity.signData(d)
+    const identity = this.identity
+    const sign = (/** @type {object} */ d) => identity.signData(d)
     // El sobre lo arma el pilar (`identifyAs`), que le pone el destinatario.
     await this.proxy.identifyAs({ publickey, sign })
     // Y SE ESPERA AL ANUNCIO DE LA LLAVE. `identify` lo lanza por detrás y sin
@@ -204,7 +241,12 @@ export class Transport extends Emitter {
     }
   }
 
-  /** Demultiplexor: registra un handler para un gameId. Devuelve desuscriptor. */
+  /**
+   * Demultiplexor: registra un handler para un gameId. Devuelve desuscriptor.
+   * @param {string} gameId
+   * @param {SubscribeFn} fn
+   * @returns {() => void}
+   */
   subscribe (gameId, fn) {
     let set = this._subs.get(gameId)
     if (!set) { set = new Set(); this._subs.set(gameId, set) }
@@ -222,34 +264,50 @@ export class Transport extends Emitter {
    * @param {string} token
    * @param {object} env sobre de protocol.js
    * @param {string} [peerPubkey] identidad detrás del token, cuando la sala ya la sabe
+   * @returns {Promise<void>}
    */
   sendSealedTo (token, env, peerPubkey) {
-    return this.proxy.sendSealedTo(token, env, peerPubkey ? { peerPubkey } : undefined)
+    // El pilar declara `opts` obligatorio, pero acepta que falte: sin `peerPubkey` lo saca del saludo.
+    return this._px.sendSealedTo(token, env, /** @type {{ peerPubkey?: string }} */ (peerPubkey ? { peerPubkey } : undefined))
   }
 
   /**
    * ¿Firmó `publickey` estos datos? Es `verifyData` del pilar (ECDSA P-256 sobre el JSON
    * canónico, el mismo formato que `signData` de la bóveda). Contesta sí o no; no lanza.
+   * @param {string} publickey
+   * @param {unknown} data
+   * @param {string} signature
+   * @returns {Promise<boolean>}
    */
   async verifySignature (publickey, data, signature) {
     const mod = await loadProxyModule()
     return mod.verifyData(publickey, data, signature)
   }
 
-  /** Envío SELLADO por pubkey estable (cola offline 24 h). Invitaciones y re-clave. */
+  /**
+   * Envío SELLADO por pubkey estable (cola offline 24 h). Invitaciones y re-clave.
+   * @param {string | string[]} pubkeys
+   * @param {object} env
+   * @returns {Promise<void>}
+   */
   sendSealedByPubkey (pubkeys, env) {
-    return this.proxy.sendSealed(pubkeys, env)
+    return this._px.sendSealed(pubkeys, env)
   }
 
   // ── ¿De quién es este token? ───────────────────────────────────
 
-  /** Lo que el saludo dejó apuntado, o `null` si nadie lo ha dicho todavía. */
+  /**
+   * Lo que el saludo dejó apuntado, o `null` si nadie lo ha dicho todavía.
+   * @param {string} token
+   * @returns {string | null}
+   */
   pubkeyOfToken (token) {
     return (this.proxy && typeof this.proxy.pubkeyOfToken === 'function') ? this.proxy.pubkeyOfToken(token) : null
   }
 
   /** Decirle a un token quién soy. El otro contesta el suyo una vez (pilar ≥ 0.22.0). */
-  helloTo (token) { this.proxy.helloTo(token) }
+  /** @param {string | string[]} token */
+  helloTo (token) { this._px.helloTo(token) }
 
   /**
    * SABER CON QUIÉN SE HABLA ANTES DE HABLAR. Saluda y espera a que conteste quién es.
@@ -258,12 +316,15 @@ export class Transport extends Emitter {
    *
    * Si nadie contesta, LANZA con `no-peer-identity` — no hay camino que acabe mandando
    * en claro «porque no se supo a quién».
+   * @param {string} token
+   * @param {{ timeout?: number }} [opts]
+   * @returns {Promise<string>}
    */
   peerIdentity (token, { timeout = 2000 } = {}) {
     const known = this.pubkeyOfToken(token)
     if (known) return Promise.resolve(known)
     return new Promise((resolve, reject) => {
-      const off = this.on('peer_identity', (t, pk) => {
+      const off = this.on('peer_identity', (/** @type {string} */ t, /** @type {string} */ pk) => {
         if (t !== token) return
         clearTimeout(timer); off(); resolve(pk)
       })
@@ -279,29 +340,44 @@ export class Transport extends Emitter {
   // ── Canales ────────────────────────────────────────────────────
   // Son PÚBLICOS por diseño (§4.1): publicar/listar salas no se sella, y aquí no
   // viaja nada del usuario — solo el nombre del canal y quién está en él.
-  publish (channel, extra) { return this.proxy.publish(channel, extra) }
-  unpublish (channel) { return this.proxy.unpublish(channel) }
-  list (channel) { return this.proxy.list(channel) }
-  listChannels (options) { return this.proxy.listChannels(options) }
-  channelCount (channel) { return this.proxy.channelCount(channel) }
+  /**
+   * @param {string} channel
+   * @param {Record<string, any>} [extra]
+   */
+  publish (channel, extra) { return this._px.publish(channel, extra) }
+  /** @param {string} channel */
+  unpublish (channel) { return this._px.unpublish(channel) }
+  /** @param {string} channel */
+  list (channel) { return this._px.list(channel) }
+  /** @param {Parameters<LobbyProxy['listChannels']>[0]} [options] */
+  listChannels (options) { return this._px.listChannels(options) }
+  /** @param {string} channel */
+  channelCount (channel) { return this._px.channelCount(channel) }
 
   // Observación read-only de un canal (proxy ≥ 0.6.2). Degrada elegante: si el
   // cliente/proxy no lo soporta o no responde, resuelve sin colgar (la app cae a
   // polling). Nunca bloquea ni rechaza hacia arriba.
+  /**
+   * @param {string} channel
+   * @returns {Promise<string[] | null>}
+   */
   watch (channel) {
     if (!this.proxy || typeof this.proxy.watch !== 'function') return Promise.resolve(null)
     return Promise.race([
       this.proxy.watch(channel).catch(() => null),
-      new Promise(res => { const t = setTimeout(() => res(null), 4000); if (t.unref) t.unref() })
+      /** @type {Promise<null>} */ (new Promise(res => { const t = setTimeout(() => res(null), 4000); if (t.unref) t.unref() }))
     ])
   }
 
+  /** @param {string} channel */
   unwatch (channel) {
     if (!this.proxy || typeof this.proxy.unwatch !== 'function') return Promise.resolve(null)
     return this.proxy.unwatch(channel).catch(() => null)
   }
 
   // ── WebRTC (opcional, para partidas de baja latencia) ─────────
-  connectWebRTC (token) { return this.proxy.connectWebRTC(token) }
-  isWebRTCOpen (token) { return this.proxy.isWebRTCOpen(token) }
+  /** @param {string} token */
+  connectWebRTC (token) { return this._px.connectWebRTC(token) }
+  /** @param {string} token */
+  isWebRTCOpen (token) { return this._px.isWebRTCOpen(token) }
 }

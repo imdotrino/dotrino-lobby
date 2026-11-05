@@ -7,8 +7,16 @@
  * Los errores en un handler no rompen al resto de handlers.
  */
 export class Emitter {
-  constructor () { this._h = new Map() }
+  constructor () {
+    /** @type {Map<string, Set<(...args: any[]) => void>>} */
+    this._h = new Map()
+  }
 
+  /**
+   * @param {string} event
+   * @param {(...args: any[]) => void} handler  (los argumentos los pone quien emite)
+   * @returns {() => void}  el desuscriptor
+   */
   on (event, handler) {
     if (typeof handler !== 'function') return () => {}
     let set = this._h.get(event)
@@ -17,16 +25,29 @@ export class Emitter {
     return () => this.off(event, handler)
   }
 
+  /**
+   * @param {string} event
+   * @param {(...args: any[]) => void} handler
+   * @returns {() => void}
+   */
   once (event, handler) {
-    const off = this.on(event, (...args) => { off(); handler(...args) })
+    const off = this.on(event, (/** @type {any[]} */ ...args) => { off(); handler(...args) })
     return off
   }
 
+  /**
+   * @param {string} event
+   * @param {(...args: any[]) => void} handler
+   */
   off (event, handler) {
     const set = this._h.get(event)
     if (set) set.delete(handler)
   }
 
+  /**
+   * @param {string} event
+   * @param {...any} args
+   */
   emit (event, ...args) {
     const set = this._h.get(event)
     if (!set) return
@@ -46,6 +67,7 @@ export const clock = { now: () => Date.now() }
  * Misma semilla ⇒ misma secuencia, en cualquier máquina. Esto permite que el
  * host genere azar (barajar/dados) de forma reproducible y verificable.
  * @param {number} seed entero de 32 bits
+ * @returns {() => number}
  */
 export function mulberry32 (seed) {
   let a = seed >>> 0
@@ -57,7 +79,11 @@ export function mulberry32 (seed) {
   }
 }
 
-/** Hash de string → entero de 32 bits (FNV-1a). Para derivar semillas de seeds string. */
+/**
+ * Hash de string → entero de 32 bits (FNV-1a). Para derivar semillas de seeds string.
+ * @param {unknown} str  se pasa a texto con `String()`
+ * @returns {number}
+ */
 export function hashSeed (str) {
   let h = 0x811c9dc5
   const s = String(str)
@@ -68,7 +94,13 @@ export function hashSeed (str) {
   return h >>> 0
 }
 
-/** Baraja Fisher–Yates in-place usando un rng() dado (no muta el original si se pasa copia). */
+/**
+ * Baraja Fisher–Yates in-place usando un rng() dado (no muta el original si se pasa copia).
+ * @template T
+ * @param {T[]} array
+ * @param {() => number} rng
+ * @returns {T[]}  el mismo array
+ */
 export function shuffle (array, rng) {
   for (let i = array.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1))
@@ -77,7 +109,12 @@ export function shuffle (array, rng) {
   return array
 }
 
-/** Clon profundo (structuredClone si existe; si no, JSON). */
+/**
+ * Clon profundo (structuredClone si existe; si no, JSON).
+ * @template T
+ * @param {T} value
+ * @returns {T}
+ */
 export function clone (value) {
   if (value == null) return value
   try {
@@ -90,6 +127,7 @@ export function clone (value) {
  * Normaliza la especificación de asientos a una forma canónica.
  *  - Array de ids  → asientos nombrados (p.ej. ['white','black']).
  *  - { min, max }  → genera ids 's1'..'sN'.
+ * @param {string[] | { min?: number, max?: number } | null | undefined} spec
  * @returns {{ ids: string[], min: number, max: number, named: boolean }}
  */
 export function normalizeSeats (spec) {
@@ -104,28 +142,45 @@ export function normalizeSeats (spec) {
   return { ids, min, max, named: false }
 }
 
-/** Igualdad de pubkeys tolerante a diferencias de formato JWK (orden de claves). */
+/**
+ * Igualdad de pubkeys tolerante a diferencias de formato JWK (orden de claves).
+ * Acepta también el JWK ya como objeto.
+ * @param {string | { x?: string, y?: string, crv?: string } | null | undefined} a
+ * @param {string | { x?: string, y?: string, crv?: string } | null | undefined} b
+ * @returns {boolean}
+ */
 export function samePubkey (a, b) {
   if (!a || !b) return false
   if (a === b) return true
   try {
     const pa = typeof a === 'string' ? JSON.parse(a) : a
     const pb = typeof b === 'string' ? JSON.parse(b) : b
-    return pa && pb && pa.x === pb.x && pa.y === pb.y && pa.crv === pb.crv
+    return !!(pa && pb && pa.x === pb.x && pa.y === pb.y && pa.crv === pb.crv)
   } catch (_) { return false }
 }
 
 /** Promesa que resuelve tras `ms`. */
-/** Un Error con `code`: quien lo recibe decide por el código, no por la frase. */
+/**
+ * Un Error con `code`: quien lo recibe decide por el código, no por la frase.
+ * @param {string} message
+ * @param {string} code
+ */
 export function errorWithCode (message, code) {
   const e = /** @type {Error & { code: string }} */ (new Error(message))
   e.code = code
   return e
 }
 
+/**
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
 export function delay (ms) { return new Promise(r => setTimeout(r, ms)) }
 
-/** Id corto aleatorio (no criptográfico) para correlación de mensajes. */
+/**
+ * Id corto aleatorio (no criptográfico) para correlación de mensajes.
+ * @returns {string}
+ */
 export function shortId () {
   try {
     if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID().slice(0, 8)

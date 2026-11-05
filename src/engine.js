@@ -15,21 +15,31 @@
 
 import { mulberry32, hashSeed, clone, clock } from './util.js'
 
+/**
+ * @param {Partial<import('./types.js').EngineSpec>} [spec]  `reducer` hace falta (si no, lanza)
+ * @returns {import('./types.js').Engine}
+ */
 export function createEngine (spec = {}) {
   if (typeof spec.reducer !== 'function') {
     throw new Error('[lobby] engine: spec.reducer is required')
   }
   const viewFn = typeof spec.view === 'function' ? spec.view : null
   const isOverFn = typeof spec.isOver === 'function' ? spec.isOver : () => null
+  // Comprobado arriba (sin reducer, lanza).
+  const reducer = spec.reducer
 
+  /** @type {any} */  // el estado es del juego: su forma la decide su reducer
   let state = null
+  /** @type {(() => number) | null} */
   let rng = null
+  /** @type {number | string | null} */
   let seed = null
   let started = false
 
   function makeInitial () {
     const init = spec.initialState
-    if (typeof init === 'function') return init(rng)
+    // `makeInitial` solo se llama desde `start`, que ya dejó `rng` puesto.
+    if (typeof init === 'function') return init(/** @type {() => number} */ (rng))
     if (init === undefined) return {}
     return clone(init)
   }
@@ -43,6 +53,7 @@ export function createEngine (spec = {}) {
     /**
      * Arranca (o reinicia) la partida con una semilla determinista.
      * @param {number|string} [seedValue] si se omite, se deriva del reloj.
+     * @returns {any}  el estado inicial
      */
     start (seedValue) {
       seed = seedValue == null ? (clock.now() >>> 0) : seedValue
@@ -55,14 +66,14 @@ export function createEngine (spec = {}) {
     /**
      * Aplica una acción de un asiento. Lanza Error(reason) si el reducer rechaza.
      * @param {string} seat  id del asiento que actúa
-     * @param {any} action
-     * @param {object} seatsSnapshot  ocupación de asientos para contexto del reducer
+     * @param {any} action  la jugada: su forma la decide el juego
+     * @param {import('./types.js').ReducerCtx['seats']} [seatsSnapshot]  ocupación de asientos para contexto del reducer
      * @returns {any} el nuevo estado autoritativo
      */
     apply (seat, action, seatsSnapshot) {
       if (!started) throw new Error('game-not-started')
       const ctx = { seat, seats: seatsSnapshot || {}, rng: rng || Math.random, now: clock.now() }
-      const next = spec.reducer(state, action, ctx)
+      const next = reducer(state, action, ctx)
       if (next === undefined) throw new Error('reducer-returned-undefined')
       state = next
       return state
@@ -71,12 +82,17 @@ export function createEngine (spec = {}) {
     /** Estado autoritativo completo (host). */
     getState () { return state },
 
-    /** Carga un estado completo (resync/persistencia). */
+    /**
+     * Carga un estado completo (resync/persistencia).
+     * @param {any} s
+     */
     load (s) { state = s; started = true },
 
     /** Proyección visible para un asiento (o null = espectador / vista pública).
      *  Una view() del juego que lanza no debe tumbar la difusión: degradamos a
-     *  vista nula (segura respecto a info oculta) y logueamos. */
+     *  vista nula (segura respecto a info oculta) y logueamos.
+     * @param {string | null} seat
+     */
     viewFor (seat) {
       if (state == null) return null
       if (!viewFn) return clone(state)

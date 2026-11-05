@@ -99,8 +99,16 @@ const NODE_ID_LEN = 12
 // decide el proxio (que excluye los caracteres confundibles) y esta librería no
 // tiene por qué llevar una copia que se desincronice. Un id con un símbolo que
 // el proxio no emite simplemente no va a coincidir con ningún nodo.
+/**
+ * @param {unknown} s
+ * @returns {boolean}
+ */
 export const isNodeId = (s) => new RegExp(`^[1-9A-Z]{${NODE_ID_LEN}}$`).test(String(s || ''))
 
+/**
+ * @param {string | null} prefix
+ * @param {string} name
+ */
 const withNode = (prefix, name) => (prefix ? `${prefix}/${name}` : name)
 
 /**
@@ -108,20 +116,25 @@ const withNode = (prefix, name) => (prefix ? `${prefix}/${name}` : name)
  * Sin `nodeId` (proxio sin identidad, o dev) devuelve el nombre pelado, que el
  * servidor trata como canal local — el comportamiento de siempre.
  */
-export const discoveryChannel = (gameId, nodeId) =>
-  withNode(isNodeId(nodeId) ? nodeId : null, `cclobby/${gameId}`)
+export const discoveryChannel = (/** @type {string} */ gameId, /** @type {string | null | undefined} */ nodeId) =>
+  withNode(isNodeId(nodeId) ? /** @type {string} */ (nodeId) : null, `cclobby/${gameId}`)
 
 /**
  * El canal donde se ANUNCIA: el del proxio al que está conectado `transport`.
  * Lo usan Lobby y Room; una sola copia para que no digan cosas distintas.
  */
-export const ownDiscoveryChannel = (gameId, transport) =>
+export const ownDiscoveryChannel = (/** @type {string} */ gameId, /** @type {{ node?: string | null, client?: { node?: string | null } | null } | null | undefined} */ transport) =>
   discoveryChannel(gameId, (transport && (transport.node || (transport.client && transport.client.node))) || null)
 
 /**
  * Todos los canales de descubrimiento a consultar: el del propio proxio y el de
  * cada nodo que conozca. Se deduplica y se deja el propio PRIMERO, porque es el
  * que va a contestar más rápido y el que se usa para publicar.
+ */
+/**
+ * @param {string} gameId
+ * @param {string[]} [nodeIds]
+ * @returns {string[]}
  */
 export function discoveryChannels (gameId, nodeIds = []) {
   const ids = nodeIds.filter((n, i, a) => isNodeId(n) && a.indexOf(n) === i)
@@ -137,7 +150,7 @@ export function discoveryChannels (gameId, nodeIds = []) {
  * la sala se hospeda donde está quien la abrió, sin que nadie tenga que
  * declararlo ni acordarlo.
  */
-export const roomChannel = (gameId, roomId) => {
+export const roomChannel = (/** @type {string} */ gameId, /** @type {string} */ roomId) => {
   const id = String(roomId || '').slice(0, NODE_ID_LEN)
   return withNode(isNodeId(id) ? id : null, `ccroom/${gameId}/${roomId}`)
 }
@@ -148,7 +161,7 @@ export const roomChannel = (gameId, roomId) => {
  * prefijo de la clave — que es estable, así que el emisor vuelve al mismo canal aunque
  * reconecte por otro nodo.
  */
-export const broadcastChannel = (gameId, key) => {
+export const broadcastChannel = (/** @type {string} */ gameId, /** @type {string} */ key) => {
   const id = String(key || '').slice(0, NODE_ID_LEN)
   return withNode(isNodeId(id) ? id : null, `ccbcast/${gameId}/${key}`)
 }
@@ -158,10 +171,12 @@ export const broadcastChannel = (gameId, key) => {
  * @param {string} gameId
  * @param {string} roomId
  * @param {string} kind  uno de K
- * @param {any} data
+ * @param {any} [data]  lo que lleva el mensaje: su forma la dice `kind` (ver `K`)
  * @param {number} [seq]  número de secuencia autoritativo (host→guest)
+ * @returns {import('./types.js').Envelope}
  */
 export function envelope (gameId, roomId, kind, data, seq) {
+  /** @type {import('./types.js').Envelope} */
   const env = { __ccl: ENVELOPE_TAG, g: gameId, r: roomId, k: kind, d: data || {} }
   if (typeof seq === 'number') env.s = seq
   return env
@@ -171,9 +186,11 @@ export function envelope (gameId, roomId, kind, data, seq) {
  * ¿Es un mensaje de esta librería? El callback 'message' del proxy entrega el
  * payload ya parseado cuando era JSON; aceptamos también un string JSON por las
  * dudas (otros transportes / WebRTC).
- * @returns {null | { g, r, k, d, s }}
+ * @param {unknown} payload  lo que llegó, sin validar
+ * @returns {null | import('./types.js').ParsedEnvelope}
  */
 export function parseEnvelope (payload) {
+  /** @type {any} */  // lo que llegó: se comprueba aquí abajo antes de leerlo
   let obj = payload
   if (typeof payload === 'string') {
     try { obj = JSON.parse(payload) } catch (_) { return null }

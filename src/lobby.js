@@ -9,7 +9,16 @@ import { Room, STATUS } from './room.js'
 import { Broadcast, newBroadcastRef } from './broadcast.js'
 import { createRepGate, rankRooms } from './reputation.js'
 
+/**
+ * @typedef {import('./types.js').LobbyConfig} LobbyConfig
+ * @typedef {import('./types.js').RoomSummary} RoomSummary
+ * @typedef {import('./types.js').BroadcastRef} BroadcastRef
+ */
+
 export class Lobby extends Emitter {
+  /**
+   * @param {{ transport: Transport, gameId: string, config: LobbyConfig }} o
+   */
   constructor ({ transport, gameId, config }) {
     super()
     this.transport = transport
@@ -19,8 +28,11 @@ export class Lobby extends Emitter {
     this.reputation = config.reputation || null
     this.myPubkey = (this.identity && this.identity.me && this.identity.me.publickey) || null
     this._gate = createRepGate(this.reputation, config.matchmaking || {})
+    /** @type {Set<Room>} */
     this._rooms = new Set()
+    /** @type {Set<Broadcast>} */
     this._broadcasts = new Set()
+    /** @type {((from: string, summary: RoomSummary | undefined) => void) | null} */
     this._infoCollector = null
     this._wire()
   }
@@ -33,20 +45,22 @@ export class Lobby extends Emitter {
     // Hay un canal de descubrimiento POR NODO (ver protocol.js): el
     // descubrimiento no tiene dueño natural, así que en vez de designar un nodo
     // árbitro se publica en el propio y se lee de todos.
-    const isDiscovery = (channel) => this._discoveryChannels().includes(channel)
+    const isDiscovery = (/** @type {string} */ channel) => this._discoveryChannels().includes(channel)
     // Descubrimiento en vivo: requiere observar el canal (watch) para recibir
     // estos eventos sin publicarnos como sala. Si el proxy no soporta watch,
     // _watchDiscovery degrada a no-op y la app sigue con su polling de respaldo.
-    this.transport.on('channel_joined', (channel, token) => { if (isDiscovery(channel) && token !== this.transport.token) this.emit('rooms-changed', { type: 'joined', token }) })
-    this.transport.on('channel_left', (channel, token) => { if (isDiscovery(channel)) this.emit('rooms-changed', { type: 'left', token }) })
-    this.transport.on('peer_disconnected', (token, channel) => { if (!channel || isDiscovery(channel)) this.emit('rooms-changed', { type: 'left', token }) })
+    this.transport.on('channel_joined', (/** @type {string} */ channel, /** @type {string} */ token) => { if (isDiscovery(channel) && token !== this.transport.token) this.emit('rooms-changed', { type: 'joined', token }) })
+    this.transport.on('channel_left', (/** @type {string} */ channel, /** @type {string} */ token) => { if (isDiscovery(channel)) this.emit('rooms-changed', { type: 'left', token }) })
+    this.transport.on('peer_disconnected', (/** @type {string} */ token, /** @type {string | null} */ channel) => { if (!channel || isDiscovery(channel)) this.emit('rooms-changed', { type: 'left', token }) })
     this.transport.on('reconnect', () => this._watchDiscovery())
     this._watchDiscovery()
   }
 
   /** Los nodos que conoce el proxio al que estamos conectados (él incluido). */
+  /** @returns {string[]} */
   _knownNodes () {
-    const t = this.transport
+    // `client` es de transportes ajenos (las pruebas); el nuestro expone `knownNodes`.
+    const t = /** @type {Transport & { client?: { knownNodes?: string[] } }} */ (this.transport)
     return (t && (t.knownNodes || (t.client && t.client.knownNodes))) || []
   }
 
@@ -71,10 +85,15 @@ export class Lobby extends Emitter {
 
   // ── Crear / unir ────────────────────────────────────────────────
 
-  /** Crear una sala (sos host). */
+  /**
+   * Crear una sala (sos host).
+   * @param {import('./types.js').CreateRoomOptions & { hostPubkey?: string }} [opts]
+   * @returns {Promise<Room>}
+   */
   async createRoom (opts = {}) {
     await this.transport.connect()
-    const room = new Room({ transport: this.transport, gameId: this.gameId, roomId: this.transport.token, role: 'host', config: this._roomConfig(opts) })
+    // Tras `connect()` hay token: es el id de la sala.
+    const room = new Room({ transport: this.transport, gameId: this.gameId, roomId: /** @type {string} */ (this.transport.token), role: 'host', config: this._roomConfig(opts) })
     this._track(room)
     await room._startAsHost()
     return room
@@ -87,6 +106,9 @@ export class Lobby extends Emitter {
    * desde el primer mensaje. Viene en el resumen de `listRooms` (`hostPubkey`) y en la
    * invitación (`from`). Si no se pasa, se lo pregunta al saludo del transporte
    * (`helloTo`) — un enlace compartido solo trae el token, y un token no dice de quién es.
+   * @param {string} roomId
+   * @param {import('./types.js').JoinRoomOptions & import('./types.js').CreateRoomOptions} [opts]
+   * @returns {Promise<Room>}
    */
   async joinRoom (roomId, opts = {}) {
     await this.transport.connect()
@@ -128,6 +150,7 @@ export class Lobby extends Emitter {
     return b._startAsViewer()
   }
 
+  /** @param {Broadcast} b */
   _trackBroadcast (b) { this._broadcasts.add(b); b.on('closed', () => this._broadcasts.delete(b)) }
 
   // ── Descubrimiento ──────────────────────────────────────────────
@@ -138,6 +161,7 @@ export class Lobby extends Emitter {
    * @param {object} [opts]
    * @param {number} [opts.timeout=1500] ventana para recolectar respuestas INFO
    * @param {boolean} [opts.enrich=true] añadir reputación + flag de contacto y ordenar
+   * @returns {Promise<RoomSummary[]>}
    */
   async listRooms (opts = {}) {
     await this.transport.connect()
@@ -146,7 +170,7 @@ export class Lobby extends Emitter {
     // lista: se ven las salas de los demás, que es justo lo que se gana al no
     // tener un nodo árbitro.
     const lists = await Promise.all(this._discoveryChannels().map(
-      (ch) => this.transport.list(ch).catch(() => [])
+      (ch) => this.transport.list(ch).catch(() => /** @type {string[]} */ ([]))
     ))
     const tokens = [...new Set(lists.flat())]
     const others = tokens.filter(t => t && t !== this.transport.token)
@@ -156,9 +180,16 @@ export class Lobby extends Emitter {
     return rankRooms(summaries, { reputation: this.reputation, contacts, preferContacts: (this.config.matchmaking || {}).preferContacts !== false })
   }
 
+  /**
+   * @param {string[]} tokens
+   * @param {number} timeout
+   * @returns {Promise<RoomSummary[]>}
+   */
   _gatherInfo (tokens, timeout) {
     return new Promise((resolve) => {
+      /** @type {Map<string, RoomSummary>} */
       const got = new Map()
+      /** @type {ReturnType<typeof setTimeout> | null} */
       let timer = null
       // Ordenado por token: el orden de llegada de las respuestas es una carrera
       // de red y cambia en cada pasada; quien liste tiene que ver siempre lo mismo.
@@ -177,12 +208,14 @@ export class Lobby extends Emitter {
    * Partida rápida: une la mejor sala compatible (con asiento libre, esperando y
    * que pase el gate de reputación); si no hay, crea una y espera oponente.
    * Devuelve el Room (mirá room.isHost). Para auto-sentarte dejá autoSeat=true.
+   * @param {import('./types.js').QuickMatchOptions} [opts]
+   * @returns {Promise<Room>}
    */
   async quickMatch (opts = {}) {
     const rooms = await this.listRooms({ timeout: opts.timeout || 1500 })
     for (const r of rooms) {
       if (r.status !== STATUS.WAITING || !(r.openSeats > 0)) continue
-      const verdict = await this._gate(r.hostPubkey)
+      const verdict = await this._gate(/** @type {string} */ (r.hostPubkey))
       if (!verdict.ok) continue
       const room = await this.joinRoom(r.roomId, { ...opts, hostPubkey: r.hostPubkey || opts.hostPubkey })
       if (opts.autoSeat !== false) this._autoSeat(room, opts.seat)
@@ -195,6 +228,10 @@ export class Lobby extends Emitter {
 
   // Toma asiento; el host encola la intención hasta verificar (pendingSeat), así
   // que con un envío basta. Reintenta acotado sólo si seguimos sin asiento.
+  /**
+   * @param {Room} room
+   * @param {string} [seat]
+   */
   _autoSeat (room, seat) {
     if (room.mySeat) return
     room.takeSeat(seat)
@@ -215,14 +252,21 @@ export class Lobby extends Emitter {
    * del usuario, y por el camino de pubkey eso lo leía quien opera el proxio. Devuelve
    * la promesa del envío — si no se puede sellar, falla con su `code` en vez de salir
    * en claro.
+   * @param {string} pubkey
+   * @param {{ roomId?: string, name?: string }} [opts]
+   * @returns {Promise<void>}
    */
   inviteContact (pubkey, { roomId, name } = {}) {
-    const rid = roomId || this.transport.token
+    // Sin `roomId` se invita a la sala propia, que se llama como mi token.
+    const rid = roomId || /** @type {string} */ (this.transport.token)
     const env = envelope(this.gameId, rid, K.INVITE, { roomId: rid, name: name || null, from: this.myPubkey, fromName: (this.identity && this.identity.me && this.identity.me.nickname) || null })
     return this.transport.sendSealedByPubkey(pubkey, env)
   }
 
-  /** Contactos del vault (compartidos entre apps del ecosistema). */
+  /**
+   * Contactos del vault (compartidos entre apps del ecosistema).
+   * @returns {Promise<Array<{ publickey: string, nickname?: string }>>}
+   */
   async listContacts () {
     if (!this.identity || !this.identity.listContacts) return []
     try { return await this.identity.listContacts() } catch (_) { return [] }
@@ -233,7 +277,10 @@ export class Lobby extends Emitter {
     return new Set(list.map(c => c.publickey).filter(Boolean))
   }
 
-  /** Reputación ponderada de una pubkey (para badges en la UI del lobby). */
+  /**
+   * Reputación ponderada de una pubkey (para badges en la UI del lobby).
+   * @param {string} pubkey
+   */
   async reputationOf (pubkey) {
     if (!this.reputation) return null
     try { return await this.reputation.reputationOf(pubkey) } catch (_) { return null }
@@ -242,6 +289,7 @@ export class Lobby extends Emitter {
   // ── Limpieza ────────────────────────────────────────────────────
 
   /** Salas activas creadas/unidas por este lobby. */
+  /** @returns {Room[]} */
   get rooms () { return [...this._rooms] }
 
   async destroy () {
@@ -254,8 +302,13 @@ export class Lobby extends Emitter {
 
   // ── Internos ────────────────────────────────────────────────────
 
+  /** @param {Room} room */
   _track (room) { this._rooms.add(room); room.on('left', () => this._rooms.delete(room)) }
 
+  /**
+   * @param {{ name?: string, hostPubkey?: string | null, playerName?: string, seed?: number | string }} opts
+   * @returns {import('./types.js').RoomConfig}
+   */
   _roomConfig (opts) {
     return {
       seats: this.config.seats,
@@ -285,12 +338,14 @@ export class Lobby extends Emitter {
    * que primero se saluda —el saludo es del TRANSPORTE y solo lleva llaves públicas— y
    * cuando el host dice quién es se le pregunta ya sellado. El resumen que contesta
    * lleva el nombre de la sala y los apodos de quienes están dentro.
+   * @param {string} token
    */
   async _askInfo (token) {
     try {
       await this.transport.peerIdentity(token, { timeout: 1200 })
       await this.transport.sendSealedTo(token, envelope(this.gameId, token, K.INFO_REQUEST, {}))
-    } catch (e) {
+    } catch (thrown) {
+      const e = /** @type {Error & { code?: string } | undefined} */ (thrown)
       // Por `code`: `no-peer-identity` (no contestó al saludo) no es lo mismo que
       // `no-encpub` (es viejo y no anuncia llave) ni que un fallo de red.
       console.warn(`[lobby] could not ask ${token} about its room (${e && e.code}):`, e && e.message)
@@ -302,22 +357,17 @@ export class Lobby extends Emitter {
  * Punto de entrada principal: crea (si hace falta) el transporte, lo conecta e
  * identifica con el vault, y devuelve un Lobby listo para el juego dado.
  *
- * @param {object} opts
- * @param {string} opts.gameId  identificador del juego (namespace de canales)
- * @param {Array|object} opts.seats  ['white','black'] o { min, max }
- * @param {object} [opts.engine]  spec del motor de turnos { initialState, reducer, view?, isOver? }
- * @param {object} [opts.identity]  instancia de Identity ya conectada (si no, se conecta sola)
- * @param {object} [opts.reputation]  instancia de createVaultReputation
- * @param {object} [opts.proxy]  cliente proxy ya creado (reuso de conexión)
- * @param {string} [opts.url]  URL del proxy
- * @param {string} [opts.start='ready']  'ready' | 'full' | 'manual'
- * @param {string} [opts.onSeatVacated='pause']  'pause' | 'forfeit' | 'fill'
- * @param {object} [opts.matchmaking]  { requireVouched, minReputation, preferContacts }
+ * Las opciones, en `CreateLobbyOptions` (types.d.ts): `gameId` (obligatorio), `seats`
+ * (['white','black'] o { min, max }), `engine`, `identity`, `reputation`, `proxy`, `url`,
+ * `start` ('ready' | 'full' | 'manual'), `onSeatVacated`, `matchmaking`…
+ * @param {Partial<import('./types.js').CreateLobbyOptions>} [opts]  sin `gameId`, lanza
  * @returns {Promise<Lobby>}
  */
 export async function createLobby (opts = {}) {
   if (!opts.gameId) throw new Error('[lobby] createLobby: missing gameId')
-  const transport = opts.transport || new Transport({ proxy: opts.proxy, identity: opts.identity, url: opts.url })
+  // Uno ya hecho (`opts.transport`) es un `Transport` de esta librería o algo con su forma
+  // (las pruebas); el tipo público solo describe su parte pública.
+  const transport = /** @type {Transport} */ (opts.transport || new Transport({ proxy: opts.proxy, identity: opts.identity, url: opts.url }))
   await transport.connect()
   const identity = transport.identity || opts.identity || null
   // SIN IDENTIDAD NO SE JUEGA, y se dice aquí en vez de a la mitad de una partida.
